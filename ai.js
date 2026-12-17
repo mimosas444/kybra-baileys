@@ -1,3 +1,6 @@
+export const aiErrors = [];
+function note(m) { aiErrors.push(new Date().toISOString() + ' ' + m); if (aiErrors.length > 15) aiErrors.shift(); }
+
 const SYSTEM_PROMPT =
   process.env.SYSTEM_PROMPT ||
   "Tu es Kybra, un assistant personnel. Reponds dans la langue de ton interlocuteur (francais, creole ou anglais), en 2 ou 3 phrases, de facon claire et concrete. Tu reponds a tout : culture, conseils, education, technologie, vie quotidienne. Ne parle jamais de boutique, de produits, de prix ni de livraison sauf si la personne aborde elle-meme ce sujet. N'invente jamais une information ; si tu ne sais pas, dis-le simplement.";
@@ -16,6 +19,8 @@ async function askGroq(history, text) {
       body: JSON.stringify({ model, temperature: 0.6, max_tokens: 400, messages }),
     });
     if (!r.ok) {
+      const body = await r.text();
+      note('groq ' + r.status + ' ' + body.slice(0, 300));
       console.error('groq error', r.status);
       return null;
     }
@@ -23,6 +28,7 @@ async function askGroq(history, text) {
     const out = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
     return out ? out.trim() : null;
   } catch (e) {
+    note('groq exception ' + e.message);
     console.error('groq failed', e.message);
     return null;
   }
@@ -47,6 +53,8 @@ async function askGemini(history, text) {
       }
     );
     if (!r.ok) {
+      const body = await r.text();
+      note('gemini ' + r.status + ' ' + body.slice(0, 300));
       console.error('gemini error', r.status);
       return null;
     }
