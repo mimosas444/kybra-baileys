@@ -6,6 +6,7 @@
   "engines": { "node": ">=20" },
   "scripts": { "start": "node index.js" },
   "dependencies": {
+    "qrcode": "^1.5.4",
     "baileys": "^7.0.0",
     "express": "^4.19.2",
     "pino": "^9.4.0"
