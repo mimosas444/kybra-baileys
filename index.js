@@ -416,6 +416,28 @@ app.get('/diag', (req, res) => {
   });
 });
 
+app.get('/dbcheck', async (req, res) => {
+  const url = process.env.SUPABASE_URL || '';
+  const key = process.env.SUPABASE_SERVICE_KEY || '';
+  const out = {
+    urlSet: Boolean(url),
+    keySet: Boolean(key),
+    keyKind: key.startsWith('sb_secret') ? 'secret-new' : key.startsWith('eyJ') ? 'legacy-jwt' : key ? 'other' : 'none',
+    host: url.replace(/^https?:\/\//, '').split('/')[0],
+  };
+  const h = { apikey: key, Authorization: 'Bearer ' + key };
+  if (url && key) {
+    for (const t of ['wa_auth', 'wa_profiles']) {
+      try {
+        const r = await fetch(url + '/rest/v1/' + t + '?select=*&limit=1', { headers: h });
+        out[t] = r.status;
+        if (!r.ok) out[t + 'Body'] = (await r.text()).slice(0, 160);
+      } catch (e) { out[t] = 'error:' + e.message; }
+    }
+  }
+  res.json(out);
+});
+
 app.get('/health', (req, res) => {
   res.json({
     ok: true,
