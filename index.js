@@ -164,7 +164,8 @@ async function handleMessage(msg) {
   const jid = msg.key.remoteJid || '';
   console.log('incoming', jid, 'fromMe=' + msg.key.fromMe, 'type=' + Object.keys(msg.message || {}).join(','));
   if (msg.key.fromMe) return;
-  if (!jid.endsWith('@s.whatsapp.net')) return;
+  if (!jid) return;
+  if (jid === 'status@broadcast' || jid.endsWith('@g.us') || jid.endsWith('@newsletter')) return;
   const text = extractText(msg).trim();
   if (!text) return;
   const now = Date.now();
