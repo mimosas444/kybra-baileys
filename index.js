@@ -1,0 +1,167 @@
+const express = require('express');
+const pino = require('pino');
+const fs = require('fs');
+const path = require('path');
+const baileys = require('@whiskeysockets/baileys');
+const makeWASocket = baileys.default || baileys.makeWASocket || baileys;
+const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = baileys;
+const { aiReply } = require('./ai');
+const { downloadAuth, uploadAuth, getHistory, pushHistory } = require('./store');
+
+const PORT = process.env.PORT || 3000;
+const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
+const PHONE = (process.env.WA_PHONE || '').replace(/\D/g, '');
+const PAIR_SECRET = process.env.PAIR_SECRET || '';
+
+let sock = null;
+let lastQr = null;
+
+fs.mkdirSync(AUTH_DIR, { recursive: true });
+
+async function backupAuth() {
+  try {
+    const files = {};
+    for (const name of fs.readdirSync(AUTH_DIR)) {
+      const p = path.join(AUTH_DIR, name);
+      if (fs.statSync(p).isFile()) files[name] = fs.readFileSync(p, 'utf8');
+    }
+    await uploadAuth(files);
+  } catch (e) {
+    console.error('backup auth failed', e.message);
+  }
+}
+
+async function restoreAuth() {
+  if (fs.existsSync(path.join(AUTH_DIR, 'creds.json'))) return;
+  const files = await downloadAuth();
+  if (!files) return;
+  for (const [name, content] of Object.entries(files)) {
+    fs.writeFileSync(path.join(AUTH_DIR, name), content);
+  }
+  console.log('session restored from Supabase');
+}
+
+async function start() {
+  await restoreAuth();
+  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+  const { version } = await fetchLatestBaileysVersion();
+
+  sock = makeWASocket({
+    version,
+    auth: state,
+    logger: pino({ level: 'silent' }),
+    printQRInTerminal: false,
+    markOnlineOnConnect: false,
+    browser: ['Kybra', 'Chrome', '1.0.0'],
+  });
+
+  sock.ev.on('creds.update', async () => {
+    await saveCreds();
+    backupAuth();
+  });
+
+  sock.ev.on('connection.update', (u) => {
+    const { connection, lastDisconnect, qr } = u;
+    if (qr) lastQr = qr;
+    if (connection === 'open') {
+      console.log('connected as', sock.user && sock.user.id);
+      lastQr = null;
+    }
+    if (connection === 'close') {
+      const code = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output
+        ? lastDisconnect.error.output.statusCode
+        : undefined;
+      if (code === DisconnectReason.loggedOut || code === DisconnectReason.connectionReplaced) {
+        console.error('session ended, code', code);
+        process.exit(1);
+      }
+      setTimeout(() => start().catch((e) => console.error('restart failed', e.message)), 3000);
+    }
+  });
+
+  sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    if (type !== 'notify') return;
+    for (const msg of messages) {
+      try {
+        await handleMessage(msg);
+      } catch (e) {
+        console.error('message error', e.message);
+      }
+    }
+  });
+}
+
+const lastReply = new Map();
+
+function extractText(msg) {
+  const m = msg.message || {};
+  return (
+    m.conversation ||
+    (m.extendedTextMessage && m.extendedTextMessage.text) ||
+    (m.imageMessage && m.imageMessage.caption) ||
+    (m.videoMessage && m.videoMessage.caption) ||
+    ''
+  );
+}
+
+async function handleMessage(msg) {
+  const jid = msg.key.remoteJid || '';
+  if (msg.key.fromMe) return;
+  if (!jid.endsWith('@s.whatsapp.net')) return;
+  const text = extractText(msg).trim();
+  if (!text) return;
+  const now = Date.now();
+  if (now - (lastReply.get(jid) || 0) < 2000) return;
+  lastReply.set(jid, now);
+
+  try {
+    await sock.sendPresenceUpdate('composing', jid);
+    const history = await getHistory(jid, 8);
+    const reply = await aiReply(history, text);
+    if (!reply) return;
+    await sock.sendMessage(jid, { text: reply });
+    await pushHistory(jid, 'user', text);
+    await pushHistory(jid, 'assistant', reply);
+  } catch (e) {
+    console.error('reply failed', e.message);
+  }
+}
+
+const app = express();
+
+app.get('/', (req, res) => res.json({ service: 'kybra-baileys', ok: true }));
+
+app.get('/health', (req, res) => {
+  res.json({
+    ok: true,
+    connected: Boolean(sock && sock.user),
+    pairingPending: Boolean(lastQr),
+    uptime: Math.round(process.uptime()),
+    ts: Date.now(),
+  });
+});
+
+app.get('/pair', async (req, res) => {
+  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) {
+    return res.status(401).json({ error: 'unauthorized' });
+  }
+  if (!sock) return res.status(503).json({ error: 'socket not ready, retry in 10s' });
+  if (sock.authState && sock.authState.creds && sock.authState.creds.registered) {
+    return res.json({ registered: true, connected: Boolean(sock.user) });
+  }
+  if (!PHONE) return res.status(400).json({ error: 'WA_PHONE missing' });
+  try {
+    const code = await sock.requestPairingCode(PHONE);
+    const formatted = String(code).match(/.{1,4}/g).join('-');
+    res.json({ code: formatted, phone: PHONE });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.listen(PORT, () => console.log('listening on', PORT));
+
+start().catch((e) => {
+  console.error('start failed', e);
+  process.exit(1);
+});
