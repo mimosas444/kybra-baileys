@@ -141,6 +141,16 @@ async function start() {
       }
     });
 
+    sock.ev.on('call', async (calls) => {
+      for (const c of calls || []) {
+        if (c.status !== 'offer') continue;
+        try {
+          await sock.rejectCall(c.id, c.from);
+          note('call rejected ' + c.from);
+        } catch (e) { note('call reject failed ' + e.message); }
+      }
+    });
+
     sock.ev.on('contacts.upsert', (cs) => {
       for (const c of cs || []) if (c && c.id && c.id.endsWith('@s.whatsapp.net')) contactIds.add(c.id);
     });
@@ -261,7 +271,7 @@ async function handleMessage(msg) {
     await sock.sendPresenceUpdate('composing', jid);
     const history = await getHistory(jid, 8);
     console.log('ai call', jid, text.slice(0, 40));
-    const reply = await aiReply(history, text);
+    const reply = await aiReply(history, text, { userName: msg.pushName || '' });
     if (!reply) {
       recent.push(new Date().toISOString() + ' ai null for ' + jid);
       if (recent.length > 15) recent.shift();
@@ -270,7 +280,7 @@ async function handleMessage(msg) {
     const wait = humanDelay(text, reply);
     await new Promise((r) => setTimeout(r, wait));
     await sock.sendMessage(jid, { text: reply });
-    if (!isGroup && Math.random() < 0.45) await reactTo(jid, msg.key, pick(EMOJIS));
+    if (!isGroup && Math.random() < 0.15) await reactTo(jid, msg.key, pick(EMOJIS));
     console.log('replied', jid, reply.length);
     recent.push(new Date().toISOString() + ' replied ' + jid + ' ' + reply.length);
     await pushHistory(jid, 'user', text);
@@ -441,8 +451,6 @@ app.get('/reset', async (req, res) => {
   await clearSession();
   res.json({ ok: true, cleared: true });
 });
-
-setInterval(() => { const h = new Date().getHours(); if (h >= 8 && h <= 22) dailyStatus(); }, 15 * 60 * 1000);
 
 app.listen(PORT, () => console.log('listening on', PORT));
 
