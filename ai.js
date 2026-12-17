@@ -60,10 +60,8 @@ async function askGemini(history, text) {
   }
 }
 
-async function aiReply(history, text) {
+export async function aiReply(history, text) {
   const a = await askGroq(history, text);
   if (a) return a;
   return askGemini(history, text);
 }
-
-module.exports = { aiReply };
