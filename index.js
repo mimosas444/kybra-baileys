@@ -43,6 +43,12 @@ async function restoreAuth() {
 }
 
 async function start() {
+  if (sock) {
+    try { sock.end(undefined); } catch (e) {}
+    try { if (sock.ws) sock.ws.close(); } catch (e) {}
+    sock = null;
+    await new Promise((r) => setTimeout(r, 1500));
+  }
   await restoreAuth();
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
   const { version } = await fetchLatestBaileysVersion();
