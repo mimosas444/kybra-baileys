@@ -1,12 +1,14 @@
-const express = require('express');
-const pino = require('pino');
-const fs = require('fs');
-const path = require('path');
-const baileys = require('@whiskeysockets/baileys');
-const makeWASocket = baileys.default || baileys.makeWASocket || baileys;
-const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = baileys;
-const { aiReply } = require('./ai');
-const { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth } = require('./store');
+import express from 'express';
+import pino from 'pino';
+import fs from 'node:fs';
+import path from 'node:path';
+import makeWASocket, {
+  useMultiFileAuthState,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+} from 'baileys';
+import { aiReply } from './ai.js';
+import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth } from './store.js';
 
 const PORT = process.env.PORT || 3000;
 const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
@@ -15,12 +17,12 @@ const PAIR_SECRET = process.env.PAIR_SECRET || '';
 
 let sock = null;
 let lastQr = null;
+let starting = false;
 
 fs.mkdirSync(AUTH_DIR, { recursive: true });
 
 async function backupAuth() {
   try {
-    if (!sock || !sock.authState || !sock.authState.creds || !sock.authState.creds.registered) return;
     const files = {};
     for (const name of fs.readdirSync(AUTH_DIR)) {
       const p = path.join(AUTH_DIR, name);
@@ -42,65 +44,6 @@ async function restoreAuth() {
   console.log('session restored from Supabase');
 }
 
-async function start() {
-  if (sock) {
-    try { sock.end(undefined); } catch (e) {}
-    try { if (sock.ws) sock.ws.close(); } catch (e) {}
-    sock = null;
-    await new Promise((r) => setTimeout(r, 1500));
-  }
-  await restoreAuth();
-  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  const { version } = await fetchLatestBaileysVersion();
-
-  sock = makeWASocket({
-    version,
-    auth: state,
-    logger: pino({ level: 'silent' }),
-    printQRInTerminal: false,
-    markOnlineOnConnect: false,
-    browser: ['Kybra', 'Chrome', '1.0.0'],
-  });
-
-  sock.ev.on('creds.update', async () => {
-    await saveCreds();
-    backupAuth();
-  });
-
-  sock.ev.on('connection.update', (u) => {
-    const { connection, lastDisconnect, qr } = u;
-    if (qr) lastQr = qr;
-    if (connection === 'open') {
-      console.log('connected as', sock.user && sock.user.id);
-      lastQr = null;
-    }
-    if (connection === 'close') {
-      const code = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output
-        ? lastDisconnect.error.output.statusCode
-        : undefined;
-      if (code === DisconnectReason.loggedOut || code === DisconnectReason.connectionReplaced) {
-        console.error('session ended, code', code, '- purge et retour en mode appairage');
-        clearSession().finally(() => {
-          setTimeout(() => start().catch((e) => console.error('restart failed', e.message)), 3000);
-        });
-        return;
-      }
-      setTimeout(() => start().catch((e) => console.error('restart failed', e.message)), 3000);
-    }
-  });
-
-  sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
-    for (const msg of messages) {
-      try {
-        await handleMessage(msg);
-      } catch (e) {
-        console.error('message error', e.message);
-      }
-    }
-  });
-}
-
 async function clearSession() {
   try {
     for (const name of fs.readdirSync(AUTH_DIR)) {
@@ -110,6 +53,77 @@ async function clearSession() {
   try {
     await clearAuth();
   } catch (e) {}
+}
+
+async function start() {
+  if (starting) return;
+  starting = true;
+  try {
+    if (sock) {
+      try { sock.end(undefined); } catch (e) {}
+      sock = null;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    await restoreAuth();
+    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    const { version } = await fetchLatestBaileysVersion();
+    console.log('wa version', version && version.join('.'));
+
+    sock = makeWASocket({
+      version,
+      auth: state,
+      logger: pino({ level: 'silent' }),
+      printQRInTerminal: false,
+      markOnlineOnConnect: false,
+      browser: ['Kybra', 'Chrome', '1.0.0'],
+    });
+
+    sock.ev.on('creds.update', async () => {
+      await saveCreds();
+      if (sock && sock.authState && sock.authState.creds && sock.authState.creds.registered) {
+        backupAuth();
+      }
+    });
+
+    sock.ev.on('connection.update', (u) => {
+      const { connection, lastDisconnect, qr } = u;
+      if (qr) lastQr = qr;
+      if (connection === 'open') {
+        console.log('connected as', sock.user && sock.user.id);
+        lastQr = null;
+      }
+      if (connection === 'close') {
+        const code =
+          lastDisconnect && lastDisconnect.error && lastDisconnect.error.output
+            ? lastDisconnect.error.output.statusCode
+            : undefined;
+        console.log('connection closed, code', code);
+        if (code === DisconnectReason.loggedOut || code === DisconnectReason.connectionReplaced) {
+          clearSession().finally(() => {
+            starting = false;
+            setTimeout(() => start().catch((e) => console.error('restart failed', e.message)), 3000);
+          });
+          return;
+        }
+        starting = false;
+        setTimeout(() => start().catch((e) => console.error('restart failed', e.message)), 3000);
+        return;
+      }
+    });
+
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (type !== 'notify') return;
+      for (const msg of messages) {
+        try {
+          await handleMessage(msg);
+        } catch (e) {
+          console.error('message error', e.message);
+        }
+      }
+    });
+  } finally {
+    setTimeout(() => { starting = false; }, 1000);
+  }
 }
 
 const lastReply = new Map();
@@ -158,6 +172,7 @@ app.get('/health', (req, res) => {
     connected: Boolean(sock && sock.user),
     pairingPending: Boolean(lastQr),
     uptime: Math.round(process.uptime()),
+    registered: Boolean(sock && sock.authState && sock.authState.creds && sock.authState.creds.registered),
     ts: Date.now(),
   });
 });
@@ -174,8 +189,10 @@ app.get('/pair', async (req, res) => {
   try {
     const code = await sock.requestPairingCode(PHONE);
     const formatted = String(code).match(/.{1,4}/g).join('-');
+    console.log('pairing code generated');
     res.json({ code: formatted, phone: PHONE });
   } catch (e) {
+    console.error('pairing failed', e.message);
     res.status(500).json({ error: e.message });
   }
 });
@@ -184,21 +201,12 @@ app.get('/reset', async (req, res) => {
   if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) {
     return res.status(401).json({ error: 'unauthorized' });
   }
-  try {
-    for (const name of fs.readdirSync(AUTH_DIR)) {
-      fs.rmSync(path.join(AUTH_DIR, name), { force: true });
-    }
-    await clearAuth();
-    res.json({ ok: true, cleared: true });
-    setTimeout(() => process.exit(0), 500);
-  } catch (e) {
-    res.status(500).json({ error: e.message });
-  }
+  await clearSession();
+  res.json({ ok: true, cleared: true });
 });
 
 app.listen(PORT, () => console.log('listening on', PORT));
 
 start().catch((e) => {
   console.error('start failed', e);
-  process.exit(1);
 });
