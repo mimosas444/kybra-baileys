@@ -15,6 +15,15 @@ const PORT = process.env.PORT || 3000;
 const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
 const PHONE = (process.env.WA_PHONE || '').replace(/\D/g, '');
 const PAIR_SECRET = process.env.PAIR_SECRET || '';
+const OWNER_PHONE = (process.env.OWNER_PHONE || '50935196415').replace(/\D/g, '');
+const OWNER_NAME = process.env.OWNER_NAME || 'Kenny';
+const EMOJIS = ['😏', '🔥', '👌', '😎', '✨', '🙌', '💯'];
+const contactIds = new Set();
+const knownJids = new Set();
+const statuses = new Map();
+const groupIntro = [];
+let lastStatusPosted = '';
+let lastStatusTry = 0;
 
 const recent = [];
 let sock = null;
@@ -132,6 +141,24 @@ async function start() {
       }
     });
 
+    sock.ev.on('contacts.upsert', (cs) => {
+      for (const c of cs || []) if (c && c.id && c.id.endsWith('@s.whatsapp.net')) contactIds.add(c.id);
+    });
+    sock.ev.on('contacts.update', (cs) => {
+      for (const c of cs || []) if (c && c.id && c.id.endsWith('@s.whatsapp.net')) contactIds.add(c.id);
+    });
+
+    sock.ev.on('groups.upsert', async (groups) => {
+      for (const g of groups || []) {
+        try {
+          const text = 'Salut la team ' + pick(EMOJIS) + ' c\'est Kybra, l\'assistant de ' + OWNER_NAME + '. Mentionnez-moi avec @ et je rapplique. Pour me joindre en prive : +' + OWNER_PHONE + '.';
+          await sock.sendMessage(g.id, { text });
+          groupIntro.push(g.id);
+          note('group intro ' + g.id);
+        } catch (e) { note('group intro failed ' + e.message); }
+      }
+    });
+
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
       console.log('upsert', type, messages.length);
       if (type !== 'notify') return;
@@ -161,12 +188,51 @@ function extractText(msg) {
   );
 }
 
+function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+function note(m) { recent.push(new Date().toISOString() + ' ' + m); if (recent.length > 25) recent.shift(); }
+
+async function reactTo(jid, key, emoji) {
+  try {
+    await sock.sendMessage(jid, { react: { text: emoji, key } });
+  } catch (e) {
+    note('react failed ' + e.message);
+  }
+}
+
 async function handleMessage(msg) {
   const jid = msg.key.remoteJid || '';
   console.log('incoming', jid, 'fromMe=' + msg.key.fromMe, 'type=' + Object.keys(msg.message || {}).join(','));
-  if (msg.key.fromMe) return;
   if (!jid) return;
-  if (jid === 'status@broadcast' || jid.endsWith('@g.us') || jid.endsWith('@newsletter')) return;
+  if (jid.endsWith('@newsletter')) return;
+
+  if (jid === 'status@broadcast') {
+    const who = msg.key.participant || '';
+    if (who) {
+      const list = statuses.get(who) || [];
+      list.unshift({ id: msg.key.id, ts: Date.now() });
+      statuses.set(who, list.slice(0, 10));
+      if (who.split('@')[0].split(':')[0] === OWNER_PHONE) {
+        try {
+          await sock.sendMessage('status@broadcast', { react: { text: pick(EMOJIS), key: msg.key } }, { statusJidList: [who] });
+          note('status react ' + who);
+        } catch (e) { note('status react failed ' + e.message); }
+      }
+    }
+    return;
+  }
+
+  if (msg.key.fromMe) return;
+
+  const isGroup = jid.endsWith('@g.us');
+  if (isGroup) {
+    const ext = (msg.message || {}).extendedTextMessage || {};
+    const mentioned = (ext.contextInfo && ext.contextInfo.mentionedJid) || [];
+    const meNum = String((sock.user && sock.user.id) || '').split('@')[0].split(':')[0];
+    const called = mentioned.some((j) => String(j).split('@')[0].split(':')[0] === meNum);
+    if (!called) return;
+  } else {
+    knownJids.add(jid);
+  }
   const text = extractText(msg).trim();
   if (!text) return;
   const now = Date.now();
@@ -184,6 +250,7 @@ async function handleMessage(msg) {
       return;
     }
     await sock.sendMessage(jid, { text: reply });
+    if (!isGroup && Math.random() < 0.45) await reactTo(jid, msg.key, pick(EMOJIS));
     console.log('replied', jid, reply.length);
     recent.push(new Date().toISOString() + ' replied ' + jid + ' ' + reply.length);
     await pushHistory(jid, 'user', text);
@@ -192,6 +259,47 @@ async function handleMessage(msg) {
     recent.push(new Date().toISOString() + ' reply failed ' + e.message);
     if (recent.length > 15) recent.shift();
     console.error('reply failed', e.message);
+  }
+}
+
+async function dailyStatus() {
+  try {
+    if (!sock || !sock.user) return;
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
+    if (lastStatusPosted === today) return;
+    if (now.getTime() - lastStatusTry < 30 * 60 * 1000) return;
+    lastStatusTry = now.getTime();
+    const targets = Array.from(contactIds).concat(Array.from(knownJids)).slice(0, 300);
+    if (!targets.length) { note('status skipped: no contacts yet'); return; }
+    let text = null;
+    let imageUrl = null;
+    try {
+      const page = 1 + Math.floor(Math.random() * 60);
+      const r = await fetch('https://api.artic.edu/api/v1/artworks/search?q=painting&fields=title,artist_display,image_id&limit=1&page=' + page);
+      if (r.ok) {
+        const j = await r.json();
+        const d = j.data && j.data[0];
+        if (d && d.image_id) {
+          imageUrl = 'https://www.artic.edu/iiif/2/' + d.image_id + '/full/843,/0/default.jpg';
+          text = (d.title || 'Oeuvre du jour') + ' - ' + String(d.artist_display || '').split('\n')[0] + ' 🎨';
+        }
+      }
+    } catch (e) { note('art fetch failed ' + e.message); }
+    if (!text) {
+      text = await aiReply([], 'Donne une seule citation courte et inspirante, sans guillemets, avec son auteur sur la meme ligne.');
+      if (text) text = text.slice(0, 300);
+    }
+    if (!text) { note('status skipped: no content'); return; }
+    if (imageUrl) {
+      await sock.sendMessage('status@broadcast', { image: { url: imageUrl }, caption: text }, { statusJidList: targets });
+    } else {
+      await sock.sendMessage('status@broadcast', { text }, { statusJidList: targets });
+    }
+    lastStatusPosted = today;
+    note('status posted ' + today);
+  } catch (e) {
+    note('status failed ' + e.message);
   }
 }
 
@@ -206,6 +314,10 @@ app.get('/diag', (req, res) => {
     userId: sock && sock.user ? sock.user.id : null,
     aiErrors,
     aiState,
+    owner: OWNER_NAME + ' +' + OWNER_PHONE,
+    contacts: contactIds.size,
+    groupIntro: groupIntro.length,
+    lastStatusPosted,
     recent,
     uptime: Math.round(process.uptime()),
   });
@@ -309,6 +421,8 @@ app.get('/reset', async (req, res) => {
   await clearSession();
   res.json({ ok: true, cleared: true });
 });
+
+setInterval(() => { const h = new Date().getHours(); if (h >= 8 && h <= 22) dailyStatus(); }, 15 * 60 * 1000);
 
 app.listen(PORT, () => console.log('listening on', PORT));
 
