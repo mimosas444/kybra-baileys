@@ -96,3 +96,25 @@ export async function clearAuth() {
     console.error('clearAuth failed', e.message);
   }
 }
+
+export async function getProfile(jid) {
+  if (!enabled) return [];
+  try {
+    const r = await fetch(URL + '/rest/v1/wa_profiles?jid=eq.' + encodeURIComponent(jid) + '&select=facts', { headers: headers() });
+    if (!r.ok) { console.log('getProfile http', r.status); return []; }
+    const rows = await r.json();
+    return rows && rows[0] && Array.isArray(rows[0].facts) ? rows[0].facts : [];
+  } catch (e) { console.error('getProfile failed', e.message); return []; }
+}
+
+export async function saveProfile(jid, facts) {
+  if (!enabled || !Array.isArray(facts) || !facts.length) return;
+  try {
+    const r = await fetch(URL + '/rest/v1/wa_profiles?on_conflict=jid', {
+      method: 'POST',
+      headers: headers({ Prefer: 'resolution=merge-duplicates,return=minimal' }),
+      body: JSON.stringify([{ jid, facts: facts.slice(-25), updated_at: new Date().toISOString() }]),
+    });
+    if (!r.ok) console.log('saveProfile http', r.status, (await r.text()).slice(0, 200));
+  } catch (e) { console.error('saveProfile failed', e.message); }
+}
