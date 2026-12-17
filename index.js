@@ -171,8 +171,12 @@ async function start() {
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
       console.log('upsert', type, messages.length);
-      if (type !== 'notify') return;
+      if (type !== 'notify' && type !== 'append') return;
       for (const msg of messages) {
+        if (type === 'append') {
+          const ts = Number(msg.messageTimestamp || 0) * 1000;
+          if (!ts || Date.now() - ts > 180000) continue;
+        }
         try {
           await handleMessage(msg);
         } catch (e) {
