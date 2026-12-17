@@ -6,7 +6,7 @@ const baileys = require('@whiskeysockets/baileys');
 const makeWASocket = baileys.default || baileys.makeWASocket || baileys;
 const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = baileys;
 const { aiReply } = require('./ai');
-const { downloadAuth, uploadAuth, getHistory, pushHistory } = require('./store');
+const { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth } = require('./store');
 
 const PORT = process.env.PORT || 3000;
 const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
@@ -154,6 +154,22 @@ app.get('/pair', async (req, res) => {
     const code = await sock.requestPairingCode(PHONE);
     const formatted = String(code).match(/.{1,4}/g).join('-');
     res.json({ code: formatted, phone: PHONE });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/reset', async (req, res) => {
+  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) {
+    return res.status(401).json({ error: 'unauthorized' });
+  }
+  try {
+    for (const name of fs.readdirSync(AUTH_DIR)) {
+      fs.rmSync(path.join(AUTH_DIR, name), { force: true });
+    }
+    await clearAuth();
+    res.json({ ok: true, cleared: true });
+    setTimeout(() => process.exit(0), 500);
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
