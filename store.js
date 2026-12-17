@@ -1,3 +1,7 @@
+const fs = require('fs');
+const path = require('path');
+const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
+
 const URL = process.env.SUPABASE_URL || '';
 const KEY = process.env.SUPABASE_SERVICE_KEY || '';
 const enabled = Boolean(URL && KEY);
@@ -74,4 +78,18 @@ async function pushHistory(jid, role, content) {
   }
 }
 
-module.exports = { downloadAuth, uploadAuth, getHistory, pushHistory };
+async function clearAuth() {
+  try {
+    for (const name of fs.readdirSync(AUTH_DIR)) {
+      fs.rmSync(path.join(AUTH_DIR, name), { force: true });
+    }
+  } catch (e) {}
+  if (!enabled) return;
+  try {
+    await fetch(URL + '/rest/v1/wa_auth?k=eq.auth', { method: 'DELETE', headers: headers() });
+  } catch (e) {
+    console.error('clearAuth failed', e.message);
+  }
+}
+
+module.exports = { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth };
