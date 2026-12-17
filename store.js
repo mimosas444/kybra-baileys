@@ -14,10 +14,13 @@ function headers(extra) {
 }
 
 export async function downloadAuth() {
-  if (!enabled) return null;
+  if (!enabled) { console.log('supabase disabled: missing URL or KEY'); return null; }
   try {
     const r = await fetch(URL + '/rest/v1/wa_auth?k=eq.auth&select=v', { headers: headers() });
-    if (!r.ok) return null;
+    if (!r.ok) {
+      console.log('downloadAuth http', r.status, (await r.text()).slice(0, 200));
+      return null;
+    }
     const rows = await r.json();
     return rows && rows[0] ? rows[0].v : null;
   } catch (e) {
@@ -29,11 +32,13 @@ export async function downloadAuth() {
 export async function uploadAuth(files) {
   if (!enabled) return;
   try {
-    await fetch(URL + '/rest/v1/wa_auth', {
+    const r = await fetch(URL + '/rest/v1/wa_auth?on_conflict=k', {
       method: 'POST',
-      headers: headers({ Prefer: 'resolution=merge-duplicates' }),
+      headers: headers({ Prefer: 'resolution=merge-duplicates,return=minimal' }),
       body: JSON.stringify([{ k: 'auth', v: files, updated_at: new Date().toISOString() }]),
     });
+    if (!r.ok) console.log('uploadAuth http', r.status, (await r.text()).slice(0, 200));
+    else console.log('auth saved to supabase', Object.keys(files).length, 'files');
   } catch (e) {
     console.error('uploadAuth failed', e.message);
   }
