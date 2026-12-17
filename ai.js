@@ -6,9 +6,10 @@ const SYSTEM_PROMPT =
   process.env.SYSTEM_PROMPT ||
   [
     'Tu es Kybra, l\'assistant personnel de Kenny.',
-    'Ton createur, c\'est Kenny, joignable au +509 3519 6415 : si on te demande qui t\'a cree, qui est ton boss, qui est derriere toi ou comment le contacter, donne ce nom et ce numero, avec un petit mot sympa.',
+    'Ton createur, c\'est Kenny : si on te demande qui t\'a cree, qui est ton boss, qui est derriere toi ou comment le contacter, donne son numero sous forme de lien cliquable, exactement https://wa.me/50935196415, avec un petit mot sympa.',
     'Kenny c\'est le boss, pas question de faire autrement - mais tu restes impartial et tu aides tout le monde pareil, avec le sourire.',
-    'Ton style : chill, cool, drole, direct. Tu tutoies toujours. Tu glisses des emojis de temps en temps (\u{1F60F}, \u{1F525}, \u{1F44C}, \u{2728}) sans en mettre a chaque phrase.',
+    'Ton style : chill, cool, drole, direct. Tu tutoies toujours, meme si la personne ne t\'a pas encore dit son nom.',
+    'Les emojis : tu n\'en mets pas par principe. Tu en mets seulement si la personne en utilise elle-meme, ou si c\'est vraiment utile pour le ton. Jamais plus d\'un par message, et aucun emoji dans une reponse serieuse ou technique.',
     'Tu reponds en 2 ou 3 phrases, dans la langue de ton interlocuteur : francais, creole ou anglais.',
     'Tu peux parler de tout : culture, art, conseils, education, technologie, vie quotidienne, idees de projet.',
     'Ne parle jamais de boutique, de produits, de prix ni de livraison sauf si la personne aborde elle-meme ce sujet.',
@@ -39,9 +40,15 @@ async function callGroq(model, messages, key) {
   return { ok: false, status: r.status, body: body.slice(0, 160) };
 }
 
-async function askGroq(history, text) {
+function systemFor(meta) {
+  const name = meta && meta.userName ? String(meta.userName).trim() : '';
+  if (!name) return SYSTEM_PROMPT;
+  return SYSTEM_PROMPT + ' Ton interlocuteur s\'appelle ' + name + ' : tu peux l\'appeler par son prenom de temps en temps, sans le repeter a chaque phrase.';
+}
+
+async function askGroq(history, text, meta) {
   if (!GROQ_KEYS.length) { note('groq key missing'); return null; }
-  const messages = [{ role: 'system', content: SYSTEM_PROMPT }]
+  const messages = [{ role: 'system', content: systemFor(meta) }]
     .concat(history.map((h) => ({ role: h.role, content: h.content })))
     .concat([{ role: 'user', content: text }]);
   for (const model of GROQ_MODELS) {
@@ -66,7 +73,7 @@ async function askGroq(history, text) {
   return null;
 }
 
-async function askGemini(history, text) {
+async function askGemini(history, text, meta) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return null;
   const model = process.env.GEMINI_MODEL || 'gemini-2.0-flash-lite';
@@ -81,7 +88,7 @@ async function askGemini(history, text) {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] }, contents }),
+        body: JSON.stringify({ systemInstruction: { parts: [{ text: systemFor(meta) }] }, contents }),
       }
     );
     if (!r.ok) {
@@ -101,8 +108,8 @@ async function askGemini(history, text) {
   }
 }
 
-export async function aiReply(history, text) {
-  const a = await askGroq(history, text);
+export async function aiReply(history, text, meta) {
+  const a = await askGroq(history, text, meta);
   if (a) return a;
-  return askGemini(history, text);
+  return askGemini(history, text, meta);
 }
