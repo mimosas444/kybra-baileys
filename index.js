@@ -20,6 +20,7 @@ fs.mkdirSync(AUTH_DIR, { recursive: true });
 
 async function backupAuth() {
   try {
+    if (!sock || !sock.authState || !sock.authState.creds || !sock.authState.creds.registered) return;
     const files = {};
     for (const name of fs.readdirSync(AUTH_DIR)) {
       const p = path.join(AUTH_DIR, name);
@@ -72,8 +73,11 @@ async function start() {
         ? lastDisconnect.error.output.statusCode
         : undefined;
       if (code === DisconnectReason.loggedOut || code === DisconnectReason.connectionReplaced) {
-        console.error('session ended, code', code);
-        process.exit(1);
+        console.error('session ended, code', code, '- purge et retour en mode appairage');
+        clearSession().finally(() => {
+          setTimeout(() => start().catch((e) => console.error('restart failed', e.message)), 3000);
+        });
+        return;
       }
       setTimeout(() => start().catch((e) => console.error('restart failed', e.message)), 3000);
     }
@@ -89,6 +93,17 @@ async function start() {
       }
     }
   });
+}
+
+async function clearSession() {
+  try {
+    for (const name of fs.readdirSync(AUTH_DIR)) {
+      fs.rmSync(path.join(AUTH_DIR, name), { force: true });
+    }
+  } catch (e) {}
+  try {
+    await clearAuth();
+  } catch (e) {}
 }
 
 const lastReply = new Map();
