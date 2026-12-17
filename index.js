@@ -126,6 +126,7 @@ async function start() {
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      console.log('upsert', type, messages.length);
       if (type !== 'notify') return;
       for (const msg of messages) {
         try {
@@ -155,6 +156,7 @@ function extractText(msg) {
 
 async function handleMessage(msg) {
   const jid = msg.key.remoteJid || '';
+  console.log('incoming', jid, 'fromMe=' + msg.key.fromMe, 'type=' + Object.keys(msg.message || {}).join(','));
   if (msg.key.fromMe) return;
   if (!jid.endsWith('@s.whatsapp.net')) return;
   const text = extractText(msg).trim();
@@ -166,9 +168,11 @@ async function handleMessage(msg) {
   try {
     await sock.sendPresenceUpdate('composing', jid);
     const history = await getHistory(jid, 8);
+    console.log('ai call', jid, text.slice(0, 40));
     const reply = await aiReply(history, text);
     if (!reply) return;
     await sock.sendMessage(jid, { text: reply });
+    console.log('replied', jid, reply.length);
     await pushHistory(jid, 'user', text);
     await pushHistory(jid, 'assistant', reply);
   } catch (e) {
