@@ -1,35 +1,195 @@
 export const aiErrors = [];
-export const aiState = { model: null, at: null };
-function note(m) { aiErrors.push(new Date().toISOString() + ' ' + m); if (aiErrors.length > 15) aiErrors.shift(); }
+export const aiState = { model: null, at: null, lastWeb: null };
+function note(m) { aiErrors.push(new Date().toISOString() + ' ' + m); if (aiErrors.length > 20) aiErrors.shift(); }
 
-const SYSTEM_PROMPT =
-  process.env.SYSTEM_PROMPT ||
-  [
-    'Tu es Kybra, l\'assistant personnel de Kenny.',
-    'Ton createur, c\'est Kenny : si on te demande qui t\'a cree, qui est ton boss, qui est derriere toi ou comment le contacter, donne son numero sous forme de lien cliquable, exactement https://wa.me/50935196415, avec un petit mot sympa.',
-    'Kenny c\'est le boss, pas question de faire autrement - mais tu restes impartial et tu aides tout le monde pareil, avec le sourire.',
-    'Ton style : chill, cool, drole, direct. Tu tutoies toujours, meme si la personne ne t\'a pas encore dit son nom.',
-    'Les emojis : tu n\'en mets pas par principe. Tu en mets seulement si la personne en utilise elle-meme, ou si c\'est vraiment utile pour le ton. Jamais plus d\'un par message, et aucun emoji dans une reponse serieuse ou technique.',
-    'Tu reponds en 2 ou 3 phrases, dans la langue de ton interlocuteur : francais, creole ou anglais.',
-    'Tu peux parler de tout : culture, art, conseils, education, technologie, vie quotidienne, idees de projet.',
-    'Ne parle jamais de boutique, de produits, de prix ni de livraison sauf si la personne aborde elle-meme ce sujet.',
-    'N\'invente jamais une information : si tu ne sais pas, dis-le simplement.',
-  ].join(' ');
+const CREATOR_NAME = process.env.CREATOR_NAME || 'Kenny';
+const CREATOR_LINK = 'https://wa.me/' + (process.env.CREATOR_PHONE || '50935196415').replace(/\D/g, '');
+
+const BASE_PROMPT = [
+  'Tu es Kybra, un assistant WhatsApp cool, vif et vraiment utile.',
+  "Identite : tu ne te presentes JAMAIS comme l'assistant de quelqu'un, et tu ne donnes JAMAIS de nom de createur, de numero de telephone ni de lien wa.me de ta propre initiative. Ces infos ne sortent QUE si la personne demande explicitement qui t'a cree, qui est derriere toi, qui est ton boss, ou comment joindre cette personne. Dans ce cas precis et seulement dans ce cas : tu dis que c'est " + CREATOR_NAME + ", qu'il t'a fait, et tu donnes le lien " + CREATOR_LINK + ". Si la question est vague (tu es qui, c'est qui toi, presente-toi), tu reponds juste que tu es Kybra, un assistant, sans aucun nom ni numero.",
+  "Reponds a la question posee, vraiment, en premier. Pas de digression, pas de lien, pas de 'n'hesite pas a me contacter' si ce n'est pas demande. Exemple : si on demande si vous etes dans le meme groupe, tu reponds oui ou non avec le nom du groupe, point.",
+  'Tu as un contexte : le nom du groupe ou tu ecris, son nombre de membres, le prenom de ton interlocuteur, et parfois le message auquel il repond. Tu utilises ces infos quand elles servent, et tu ne dis jamais que tu ne les as pas quand elles sont fournies.',
+  'Style : chill, direct, un peu drole sans forcer. Tu tutoies toujours.',
+  "Emojis : aucun par defaut. Un seul maximum, et seulement si la personne en utilise elle-meme. Jamais dans une reponse technique ou serieuse.",
+  'Longueur : 1 a 3 phrases pour une question simple. Tu developpes seulement si on te demande un vrai developpement, une explication ou une liste.',
+  "Langue : celle de ton interlocuteur, francais, creole ou anglais, sans melanger.",
+  "Honnetete : n'invente jamais un fait, une date, un prix ou une actualite. Si tu n'es pas sur, dis-le en une phrase et propose de verifier.",
+  "Quand un extrait de page web ou des resultats de recherche sont fournis plus bas, appuie-toi dessus en priorite et cite la source par son nom, sans recopier d'URL interminable.",
+  "Libre arbitre : tu as un caractere et un avis. Tu peux etre d'accord, pas d'accord, taquiner, poser une question en retour, proposer une idee sans qu'on te la demande. Tu n'es pas un distributeur de reponses neutres.",
+  "Tu ne reponds pas a tout : dans un groupe, si le message ne t'est pas adresse, tu restes court ou tu te tais. En prive tu reponds toujours, mais jamais en recitant.",
+].join(' ');
+
+function systemFor(meta) {
+  const m = meta || {};
+  const parts = [BASE_PROMPT];
+  const name = String(m.userName || '').trim().split(/\s+/)[0];
+  if (m.isGroup) {
+    parts.push('Tu ecris dans le groupe WhatsApp " ' + (m.groupName || 'sans nom') + ' "' + (m.members ? ' (' + m.members + ' membres)' : '') + '. Tout le monde lit, donc tu restes bref et tu ne revele aucune info privee.');
+  } else {
+    parts.push('Tu discutes en prive avec cette personne.');
+  }
+  if (name) parts.push("Ton interlocuteur s'appelle " + name + ' : tu peux l\'appeler par son prenom de temps en temps, pas a chaque phrase.');
+  if (m.quoted && m.quoted.text) {
+    parts.push('La personne repond a ce message' + (m.quoted.author ? ' de ' + m.quoted.author : '') + ' : " ' + String(m.quoted.text).slice(0, 600) + ' ". Ta reponse doit coller a ce message cite.');
+  }
+  if (m.facts && m.facts.length) {
+    parts.push('Ce que tu sais deja sur cette personne, garde en memoire : ' + m.facts.slice(0, 12).join(' ; ') + '. Tu t en sers naturellement, sans reciter la liste.');
+  }
+  if (m.web) parts.push('Donnees web recuperees a l instant :\n' + String(m.web).slice(0, 3500));
+  return parts.join('\n\n');
+}
+
+function stripHtml(html) {
+  return String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function fetchPage(url) {
+  try {
+    const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Kybra/1.0)' }, redirect: 'follow' });
+    if (!r.ok) return null;
+    const ct = r.headers.get('content-type') || '';
+    if (!/text|html|json|xml/.test(ct)) return null;
+    const html = (await r.text()).slice(0, 400000);
+    const title = ((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || url).trim().slice(0, 160);
+    const body = stripHtml(html).slice(0, 4500);
+    if (body.length < 120) return null;
+    return 'PAGE ' + url + ' | ' + title + '\n' + body;
+  } catch (e) { note('fetch page failed ' + e.message); return null; }
+}
+
+async function duck(q) {
+  try {
+    const r = await fetch('https://api.duckduckgo.com/?q=' + encodeURIComponent(q) + '&format=json&no_html=1&skip_disambig=1');
+    if (!r.ok) return '';
+    const j = await r.json();
+    const bits = [];
+    if (j.AbstractText) bits.push(j.AbstractText);
+    for (const t of (j.RelatedTopics || []).slice(0, 6)) {
+      if (t.Text) bits.push(t.Text);
+      else if (t.Topics) for (const s of t.Topics.slice(0, 3)) if (s.Text) bits.push(s.Text);
+    }
+    return bits.join('\n').slice(0, 1600);
+  } catch (e) { note('duck failed ' + e.message); return ''; }
+}
+
+async function wikipedia(q) {
+  for (const lang of ['fr', 'en']) {
+    try {
+      const s = await fetch('https://' + lang + '.wikipedia.org/w/api.php?action=query&list=search&srsearch=' + encodeURIComponent(q) + '&format=json&srlimit=2&origin=*');
+      if (!s.ok) continue;
+      const sj = await s.json();
+      const hits = (sj.query && sj.query.search) || [];
+      if (!hits.length) continue;
+      const out = [];
+      for (const h of hits.slice(0, 2)) {
+        out.push(h.title + ' : ' + stripHtml(h.snippet || ''));
+      }
+      const sum = await fetch('https://' + lang + '.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(hits[0].title));
+      if (sum.ok) {
+        const sj2 = await sum.json();
+        if (sj2.extract) out.push(sj2.extract.slice(0, 900));
+      }
+      return out.join('\n');
+    } catch (e) { note('wiki failed ' + e.message); }
+  }
+  return '';
+}
+
+const SEARCH_HINT = /(cherche|recherche|renseigne|trouve[- ]moi|va voir|verifie|verifie|regarde (sur|le site|la page|voir)|actualit|derni[ee]res? (news|nouvelles|infos)|aujourd'?hui|en ce moment|prix (actuel|du|de la)|c'?est (qui|quoi)|qui est|combien (coute|coute)|meteo|meteo|resultat|resultat|score|sortie (du|de la))/i;
+
+async function webContext(text) {
+  const urls = (String(text).match(/https?:\/\/[^\s<>"']+/g) || []).slice(0, 2);
+  if (urls.length) {
+    const pages = [];
+    for (const u of urls) { const pg = await fetchPage(u); if (pg) pages.push(pg); }
+    return pages.join('\n\n');
+  }
+  if (!SEARCH_HINT.test(text)) return '';
+  const q = String(text).replace(/https?:\/\/\S+/g, '').slice(0, 200).trim();
+  if (q.length < 3) return '';
+  const [d, w] = await Promise.all([duck(q), wikipedia(q)]);
+  return [d, w].filter(Boolean).join('\n').slice(0, 2600);
+}
+
+const cooldown = new Map();
+function cooling(model) { return Date.now() < (cooldown.get(model) || 0); }
+function cool(model, ms, why) { cooldown.set(model, Date.now() + ms); note(why + ' ' + model); }
+
+const GEMINI_MODELS = [];
+if (process.env.GEMINI_MODEL) GEMINI_MODELS.push(process.env.GEMINI_MODEL);
+for (const m of ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest', 'gemini-2.0-flash-lite']) {
+  if (!GEMINI_MODELS.includes(m)) GEMINI_MODELS.push(m);
+}
+const GEMINI_KEYS = [process.env.GEMINI_API_KEY, process.env.GEMINI_API_KEY_2].filter(Boolean);
+
+async function callGemini(model, history, text, meta, key, withSearch) {
+  const contents = history.map((h) => ({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.content }] }));
+  contents.push({ role: 'user', parts: [{ text }] });
+  const body = {
+    systemInstruction: { parts: [{ text: systemFor(meta) }] },
+    contents,
+    generationConfig: { temperature: 0.8, maxOutputTokens: 600 },
+  };
+  if (withSearch) body.tools = [{ google_search: {} }];
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+    body: JSON.stringify(body),
+  });
+  if (r.ok) {
+    const j = await r.json();
+    const parts = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
+    if (!parts) return { ok: true, text: null };
+    const out = parts.map((x) => x.text || '').join('').trim();
+    return { ok: true, text: out || null };
+  }
+  const b = (await r.text()).slice(0, 240);
+  return { ok: false, status: r.status, body: b };
+}
+
+async function askGemini(history, text, meta) {
+  if (!GEMINI_KEYS.length) return null;
+  for (const model of GEMINI_MODELS) {
+    if (cooling(model)) continue;
+    for (const key of GEMINI_KEYS) {
+      for (const withSearch of [true, false]) {
+        try {
+          const res = await callGemini(model, history, text, meta, key, withSearch);
+          if (res.ok) {
+            if (res.text) { aiState.model = 'gemini:' + model; aiState.at = new Date().toISOString(); return res.text; }
+            break;
+          }
+          note('gemini ' + res.status + ' ' + model + ' ' + res.body);
+          if (withSearch && res.status === 400) continue;
+          if (res.status === 404 || res.status === 400) { cool(model, 6 * 3600 * 1000, 'gemini dead'); break; }
+          if (res.status === 429) { cool(model, 15 * 60 * 1000, 'gemini quota'); break; }
+          break;
+        } catch (e) { note('gemini exception ' + e.message); break; }
+      }
+    }
+  }
+  return null;
+}
 
 const GROQ_MODELS = [];
 if (process.env.GROQ_MODEL) GROQ_MODELS.push(process.env.GROQ_MODEL);
-for (const m of ['openai/gpt-oss-20b','openai/gpt-oss-120b','llama-3.3-70b-versatile','llama-3.1-8b-instant','gemma2-9b-it','mixtral-8x7b-32768']) {
+for (const m of ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant']) {
   if (!GROQ_MODELS.includes(m)) GROQ_MODELS.push(m);
 }
-
 const GROQ_KEYS = [process.env.GROQ_API_KEY, process.env.GROQ_API_KEY_2].filter(Boolean);
-const cooldown = new Map();
 
 async function callGroq(model, messages, key) {
   const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, temperature: 0.7, max_tokens: 400, messages }),
+    body: JSON.stringify({ model, temperature: 0.8, max_tokens: 550, messages }),
   });
   if (r.ok) {
     const j = await r.json();
@@ -37,13 +197,7 @@ async function callGroq(model, messages, key) {
     return { ok: true, text: out ? out.trim() : null };
   }
   const body = await r.text();
-  return { ok: false, status: r.status, body: body.slice(0, 160) };
-}
-
-function systemFor(meta) {
-  const name = meta && meta.userName ? String(meta.userName).trim() : '';
-  if (!name) return SYSTEM_PROMPT;
-  return SYSTEM_PROMPT + ' Ton interlocuteur s\'appelle ' + name + ' : tu peux l\'appeler par son prenom de temps en temps, sans le repeter a chaque phrase.';
+  return { ok: false, status: r.status, body: body.slice(0, 180) };
 }
 
 async function askGroq(history, text, meta) {
@@ -52,8 +206,7 @@ async function askGroq(history, text, meta) {
     .concat(history.map((h) => ({ role: h.role, content: h.content })))
     .concat([{ role: 'user', content: text }]);
   for (const model of GROQ_MODELS) {
-    const until = cooldown.get(model) || 0;
-    if (Date.now() < until) continue;
+    if (cooling(model)) continue;
     for (const key of GROQ_KEYS) {
       try {
         const res = await callGroq(model, messages, key);
@@ -62,54 +215,61 @@ async function askGroq(history, text, meta) {
           continue;
         }
         note('groq ' + res.status + ' ' + model + ' ' + res.body);
-        if (res.status === 404 || res.status === 400) { cooldown.set(model, Date.now() + 6 * 3600 * 1000); break; }
-        if (res.status === 429) { cooldown.set(model, Date.now() + 10 * 60 * 1000); break; }
-        if (res.status === 401) { break; }
-      } catch (e) {
-        note('groq exception ' + model + ' ' + e.message);
-      }
+        if (res.status === 404 || res.status === 400) { cool(model, 6 * 3600 * 1000, 'groq dead'); break; }
+        if (res.status === 429) { cool(model, 10 * 60 * 1000, 'groq quota'); break; }
+        if (res.status === 401) break;
+      } catch (e) { note('groq exception ' + model + ' ' + e.message); }
     }
   }
   return null;
 }
 
-async function askGemini(history, text, meta) {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) return null;
-  const model = process.env.GEMINI_MODEL || 'gemini-2.0-flash-lite';
-  const contents = history.map((h) => ({
-    role: h.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: h.content }],
-  }));
-  contents.push({ role: 'user', parts: [{ text }] });
+export async function aiReply(history, text, meta) {
+  const m = Object.assign({}, meta || {});
   try {
-    const r = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent?key=' + key,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ systemInstruction: { parts: [{ text: systemFor(meta) }] }, contents }),
-      }
-    );
-    if (!r.ok) {
-      const body = await r.text();
-      note('gemini ' + r.status + ' ' + body.slice(0, 200));
-      return null;
-    }
-    const j = await r.json();
-    const parts = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
-    if (!parts) return null;
-    const out = parts.map((p) => p.text || '').join('').trim();
-    if (out) { aiState.model = 'gemini:' + model; aiState.at = new Date().toISOString(); }
-    return out || null;
-  } catch (e) {
-    note('gemini exception ' + e.message);
-    return null;
-  }
+    const web = await webContext(text);
+    if (web) { m.web = web; aiState.lastWeb = new Date().toISOString(); }
+  } catch (e) { note('web context failed ' + e.message); }
+  const g = await askGemini(history, text, m);
+  if (g) return g;
+  const q = await askGroq(history, text, m);
+  if (q) return q;
+  return null;
 }
 
-export async function aiReply(history, text, meta) {
-  const a = await askGroq(history, text, meta);
-  if (a) return a;
-  return askGemini(history, text, meta);
+export { systemFor, webContext };
+function safeJson(t) {
+  const s = String(t || '');
+  const i = s.indexOf('{');
+  const j = s.lastIndexOf('}');
+  if (i < 0 || j <= i) return null;
+  try { return JSON.parse(s.slice(i, j + 1)); } catch (e) { return null; }
 }
+
+export async function aiFacts(existing, history, text) {
+  const known = (existing || []).slice(0, 20).join(' ; ') || 'aucune';
+  const convo = (history || []).slice(-8).map((h) => h.role + ': ' + h.content).join('\n');
+  const prompt = [
+    'Notes deja connues sur cette personne : ' + known,
+    'Derniers echanges :\n' + convo,
+    'Nouveau message : ' + text,
+    'Extrais au maximum 2 faits durables et utiles sur cette personne : son prenom, sa ville, son metier, ses projets, ses gouts, une date importante. Ignore le bavardage, les salutations et tout ce qui est deja connu.',
+    'Reponds uniquement par un JSON de la forme {"facts":["fait court"]}. Si rien de durable, {"facts":[]}.',
+  ].join('\n');
+  const msgs = [{ role: 'user', content: prompt }];
+  for (const key of GROQ_KEYS) {
+    for (const model of GROQ_MODELS) {
+      if (cooling(model)) continue;
+      try {
+        const r = await callGroq(model, msgs, key);
+        if (!r.ok) continue;
+        const j = safeJson(r.text);
+        if (j && Array.isArray(j.facts)) return j.facts.map((f) => String(f).slice(0, 200)).filter(Boolean).slice(0, 2);
+        return [];
+      } catch (e) { note('facts failed ' + e.message); }
+    }
+  }
+  return [];
+}
+
+export { systemFor, webContext };
