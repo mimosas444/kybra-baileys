@@ -18,6 +18,7 @@ const PAIR_SECRET = process.env.PAIR_SECRET || '';
 let sock = null;
 let lastQr = null;
 let starting = false;
+let pairingCode = null;
 
 fs.mkdirSync(AUTH_DIR, { recursive: true });
 
@@ -85,12 +86,24 @@ async function start() {
       }
     });
 
-    sock.ev.on('connection.update', (u) => {
+    sock.ev.on('connection.update', async (u) => {
       const { connection, lastDisconnect, qr } = u;
-      if (qr) lastQr = qr;
+      if (qr) {
+        lastQr = qr;
+        const registered = sock && sock.authState && sock.authState.creds && sock.authState.creds.registered;
+        if (!registered && PHONE && !pairingCode) {
+          try {
+            pairingCode = await sock.requestPairingCode(PHONE);
+            console.log('PAIRING CODE:', String(pairingCode).match(/.{1,4}/g).join('-'));
+          } catch (e) {
+            console.error('auto pair failed', e.message);
+          }
+        }
+      }
       if (connection === 'open') {
         console.log('connected as', sock.user && sock.user.id);
         lastQr = null;
+        pairingCode = null;
       }
       if (connection === 'close') {
         const code =
@@ -186,21 +199,35 @@ app.get('/pair', async (req, res) => {
     return res.json({ registered: true, connected: Boolean(sock.user) });
   }
   if (!PHONE) return res.status(400).json({ error: 'WA_PHONE missing' });
+  if (!pairingCode && !lastQr) {
+    return res.status(503).json({ error: 'socket not ready for pairing, retry in 10s' });
+  }
   try {
-    const code = await sock.requestPairingCode(PHONE);
-    const formatted = String(code).match(/.{1,4}/g).join('-');
-    console.log('pairing code generated');
-    res.json({ code: formatted, phone: PHONE });
+    if (!pairingCode) {
+      pairingCode = await sock.requestPairingCode(PHONE);
+    }
+    const formatted = String(pairingCode).match(/.{1,4}/g).join('-');
+    res.json({ code: formatted, phone: PHONE, ready: Boolean(lastQr) });
   } catch (e) {
     console.error('pairing failed', e.message);
     res.status(500).json({ error: e.message });
   }
 });
 
+app.get('/code', (req, res) => {
+  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) {
+    return res.status(401).json({ error: 'unauthorized' });
+  }
+  if (!pairingCode) return res.status(404).json({ error: 'no code yet' });
+  res.json({ code: String(pairingCode).match(/.{1,4}/g).join('-'), phone: PHONE });
+});
+
 app.get('/reset', async (req, res) => {
   if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) {
     return res.status(401).json({ error: 'unauthorized' });
   }
+  pairingCode = null;
+  lastQr = null;
   await clearSession();
   res.json({ ok: true, cleared: true });
 });
