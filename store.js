@@ -1,7 +1,7 @@
-const fs = require('fs');
-const path = require('path');
-const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
+import fs from 'node:fs';
+import path from 'node:path';
 
+const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
 const URL = process.env.SUPABASE_URL || '';
 const KEY = process.env.SUPABASE_SERVICE_KEY || '';
 const enabled = Boolean(URL && KEY);
@@ -13,7 +13,7 @@ function headers(extra) {
   );
 }
 
-async function downloadAuth() {
+export async function downloadAuth() {
   if (!enabled) return null;
   try {
     const r = await fetch(URL + '/rest/v1/wa_auth?k=eq.auth&select=v', { headers: headers() });
@@ -26,7 +26,7 @@ async function downloadAuth() {
   }
 }
 
-async function uploadAuth(files) {
+export async function uploadAuth(files) {
   if (!enabled) return;
   try {
     await fetch(URL + '/rest/v1/wa_auth', {
@@ -41,7 +41,7 @@ async function uploadAuth(files) {
 
 const mem = new Map();
 
-async function getHistory(jid, n) {
+export async function getHistory(jid, n) {
   n = n || 8;
   if (!enabled) return (mem.get(jid) || []).slice(-n);
   try {
@@ -60,7 +60,7 @@ async function getHistory(jid, n) {
   }
 }
 
-async function pushHistory(jid, role, content) {
+export async function pushHistory(jid, role, content) {
   if (!enabled) {
     const list = mem.get(jid) || [];
     list.push({ role, content });
@@ -78,7 +78,7 @@ async function pushHistory(jid, role, content) {
   }
 }
 
-async function clearAuth() {
+export async function clearAuth() {
   try {
     for (const name of fs.readdirSync(AUTH_DIR)) {
       fs.rmSync(path.join(AUTH_DIR, name), { force: true });
@@ -91,5 +91,3 @@ async function clearAuth() {
     console.error('clearAuth failed', e.message);
   }
 }
-
-module.exports = { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth };
