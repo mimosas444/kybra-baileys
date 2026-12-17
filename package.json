@@ -1,11 +1,12 @@
 {
   "name": "kybra-baileys",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
+  "type": "module",
   "engines": { "node": ">=20" },
   "scripts": { "start": "node index.js" },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.9",
+    "baileys": "^7.0.0",
     "express": "^4.19.2",
     "pino": "^9.4.0"
   }
