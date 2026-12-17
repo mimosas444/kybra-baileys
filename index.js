@@ -214,6 +214,44 @@ app.get('/pair', async (req, res) => {
   }
 });
 
+
+const QR_PAGE = (secret) => `<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kybra appairage</title>
+<style>body{background:#0b0b0b;color:#eee;font-family:system-ui;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;margin:0}
+#box{background:#fff;padding:14px;border-radius:12px}h1{font-size:18px;font-weight:500;margin:0 0 14px}
+p{font-size:13px;opacity:.6;margin:12px 0 0;text-align:center}</style></head>
+<body><h1>Scan WhatsApp</h1><div id="box"></div><p id="st">chargement...</p>
+<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+<script>
+var S = ${JSON.stringify(String(secret || ''))};
+async function tick(){
+ try{
+  var r = await fetch('/qrjson?secret=' + encodeURIComponent(S));
+  if(!r.ok){document.getElementById('st').textContent='attente serveur ' + r.status; return;}
+  var j = await r.json();
+  if(j.registered){document.getElementById('st').textContent='deja connecte'; return;}
+  if(!j.qr){document.getElementById('st').textContent='attente du QR...'; return;}
+  var c = document.createElement('canvas');
+  await QRCode.toCanvas(c, j.qr, {width:280, margin:1});
+  var box = document.getElementById('box'); box.innerHTML=''; box.appendChild(c);
+  document.getElementById('st').textContent='a jour ' + new Date().toLocaleTimeString();
+ }catch(e){document.getElementById('st').textContent='erreur reseau';}
+}
+tick(); setInterval(tick, 3000);
+</script></body></html>`;
+
+app.get('/qrjson', (req, res) => {
+  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) return res.status(401).json({ error: 'unauthorized' });
+  const registered = Boolean(sock && sock.authState && sock.authState.creds && sock.authState.creds.registered);
+  res.json({ qr: lastQr, registered, connected: Boolean(sock && sock.user) });
+});
+
+app.get('/qr', (req, res) => {
+  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) return res.status(401).send('unauthorized');
+  res.type('html').send(QR_PAGE(req.query.secret || ''));
+});
+
 app.get('/code', (req, res) => {
   if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) {
     return res.status(401).json({ error: 'unauthorized' });
