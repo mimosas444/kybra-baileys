@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
-const URL = process.env.SUPABASE_URL || '';
+const URL = String(process.env.SUPABASE_URL || '').replace(/\/+$/, '');
 const KEY = process.env.SUPABASE_SERVICE_KEY || '';
 const enabled = Boolean(URL && KEY);
 
