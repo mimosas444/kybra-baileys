@@ -8,8 +8,8 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
 } from 'baileys';
-import { aiReply, aiErrors, aiState } from './ai.js';
-import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth } from './store.js';
+import { aiReply, aiFacts, aiErrors, aiState } from './ai.js';
+import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile } from './store.js';
 
 const PORT = process.env.PORT || 3000;
 const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
@@ -17,7 +17,7 @@ const PHONE = (process.env.WA_PHONE || '').replace(/\D/g, '');
 const PAIR_SECRET = process.env.PAIR_SECRET || '';
 const OWNER_PHONE = (process.env.OWNER_PHONE || '50935196415').replace(/\D/g, '');
 const OWNER_NAME = process.env.OWNER_NAME || 'Kenny';
-const EMOJIS = ['😏', '🔥', '👌', '😎', '✨', '🙌', '💯'];
+const EMOJIS = ['', '', '', '', 'a', '', ''];
 const contactIds = new Set();
 const knownJids = new Set();
 const statuses = new Map();
@@ -161,7 +161,7 @@ async function start() {
     sock.ev.on('groups.upsert', async (groups) => {
       for (const g of groups || []) {
         try {
-          const text = 'Salut la team ' + pick(EMOJIS) + ' c\'est Kybra, l\'assistant de ' + OWNER_NAME + '. Mentionnez-moi avec @ et je rapplique. Pour me joindre en prive : +' + OWNER_PHONE + '.';
+          const text = 'Salut la team, Kybra au rapport. Taguez-moi avec @ quand vous avez besoin de moi.';
           await sock.sendMessage(g.id, { text });
           groupIntro.push(g.id);
           note('group intro ' + g.id);
@@ -186,6 +186,38 @@ async function start() {
 }
 
 const lastReply = new Map();
+const msgCount = new Map();
+const groupCache = new Map();
+
+async function groupInfo(jid) {
+  const hit = groupCache.get(jid);
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit;
+  try {
+    const md = await sock.groupMetadata(jid);
+    const info = { name: md.subject || '', members: (md.participants || []).length, at: Date.now() };
+    groupCache.set(jid, info);
+    return info;
+  } catch (e) {
+    note('group metadata failed ' + e.message);
+    return hit || { name: '', members: 0, at: Date.now() };
+  }
+}
+
+function extractQuoted(msg) {
+  const m = msg.message || {};
+  const ext = m.extendedTextMessage || m.imageMessage || m.videoMessage || m.documentMessage || {};
+  const ci = ext.contextInfo;
+  if (!ci || !ci.quotedMessage) return null;
+  const q = ci.quotedMessage;
+  const t =
+    q.conversation ||
+    (q.extendedTextMessage && q.extendedTextMessage.text) ||
+    (q.imageMessage && q.imageMessage.caption) ||
+    (q.videoMessage && q.videoMessage.caption) ||
+    '';
+  const author = ci.participant ? String(ci.participant).split('@')[0].split(':')[0] : '';
+  return { text: String(t).slice(0, 700), author };
+}
 
 function extractText(msg) {
   const m = msg.message || {};
@@ -238,12 +270,21 @@ async function handleMessage(msg) {
   if (msg.key.fromMe) return;
 
   const isGroup = jid.endsWith('@g.us');
+  const quoted = extractQuoted(msg);
+  const meNum = String((sock.user && sock.user.id) || '').split('@')[0].split(':')[0];
   if (isGroup) {
-    const ext = (msg.message || {}).extendedTextMessage || {};
+    const ext =
+      (msg.message || {}).extendedTextMessage ||
+      (msg.message || {}).imageMessage ||
+      (msg.message || {}).videoMessage ||
+      {};
     const mentioned = (ext.contextInfo && ext.contextInfo.mentionedJid) || [];
-    const meNum = String((sock.user && sock.user.id) || '').split('@')[0].split(':')[0];
     const called = mentioned.some((j) => String(j).split('@')[0].split(':')[0] === meNum);
-    if (!called) return;
+    const quotedMe = quoted && quoted.author && quoted.author === meNum;
+    if (!called && !quotedMe) {
+      if (Math.random() < 0.03) await reactTo(jid, msg.key, pick(EMOJIS));
+      return;
+    }
   } else {
     knownJids.add(jid);
   }
@@ -269,9 +310,19 @@ async function handleMessage(msg) {
     }
 
     await sock.sendPresenceUpdate('composing', jid);
-    const history = await getHistory(jid, 8);
+    const history = await getHistory(jid, 10);
     console.log('ai call', jid, text.slice(0, 40));
-    const reply = await aiReply(history, text, { userName: msg.pushName || '' });
+    const facts = await getProfile(jid);
+    const ginfo = isGroup ? await groupInfo(jid) : { name: '', members: 0 };
+    const meta = {
+      userName: msg.pushName || '',
+      isGroup,
+      groupName: ginfo.name,
+      members: ginfo.members,
+      quoted,
+      facts,
+    };
+    const reply = await aiReply(history, text, meta);
     if (!reply) {
       recent.push(new Date().toISOString() + ' ai null for ' + jid);
       if (recent.length > 15) recent.shift();
@@ -279,12 +330,24 @@ async function handleMessage(msg) {
     }
     const wait = humanDelay(text, reply);
     await new Promise((r) => setTimeout(r, wait));
-    await sock.sendMessage(jid, { text: reply });
+    await sock.sendMessage(jid, { text: reply }, isGroup ? { quoted: msg } : undefined);
     if (!isGroup && Math.random() < 0.15) await reactTo(jid, msg.key, pick(EMOJIS));
     console.log('replied', jid, reply.length);
     recent.push(new Date().toISOString() + ' replied ' + jid + ' ' + reply.length);
     await pushHistory(jid, 'user', text);
     await pushHistory(jid, 'assistant', reply);
+    const seen = (msgCount.get(jid) || 0) + 1;
+    msgCount.set(jid, seen);
+    if (seen % 4 === 0) {
+      try {
+        const fresh = await aiFacts(facts, history, text);
+        if (fresh && fresh.length) {
+          const merged = Array.from(new Set((facts || []).concat(fresh))).slice(-25);
+          await saveProfile(jid, merged);
+          note('memory saved ' + jid + ' +' + fresh.length);
+        }
+      } catch (e) { note('memory failed ' + e.message); }
+    }
   } catch (e) {
     recent.push(new Date().toISOString() + ' reply failed ' + e.message);
     if (recent.length > 15) recent.shift();
@@ -312,7 +375,7 @@ async function dailyStatus() {
         const d = j.data && j.data[0];
         if (d && d.image_id) {
           imageUrl = 'https://www.artic.edu/iiif/2/' + d.image_id + '/full/843,/0/default.jpg';
-          text = (d.title || 'Oeuvre du jour') + ' - ' + String(d.artist_display || '').split('\n')[0] + ' 🎨';
+          text = (d.title || 'Oeuvre du jour') + ' - ' + String(d.artist_display || '').split('\n')[0] + ' ';
         }
       }
     } catch (e) { note('art fetch failed ' + e.message); }
@@ -344,7 +407,7 @@ app.get('/diag', (req, res) => {
     userId: sock && sock.user ? sock.user.id : null,
     aiErrors,
     aiState,
-    owner: OWNER_NAME + ' +' + OWNER_PHONE,
+    owner: 'configured',
     contacts: contactIds.size,
     groupIntro: groupIntro.length,
     lastStatusPosted,
