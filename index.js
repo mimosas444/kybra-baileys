@@ -1,4 +1,5 @@
 import express from 'express';
+import QRCode from 'qrcode';
 import pino from 'pino';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -219,27 +220,35 @@ const QR_PAGE = (secret) => `<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kybra appairage</title>
 <style>body{background:#0b0b0b;color:#eee;font-family:system-ui;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;margin:0}
-#box{background:#fff;padding:14px;border-radius:12px}h1{font-size:18px;font-weight:500;margin:0 0 14px}
-p{font-size:13px;opacity:.6;margin:12px 0 0;text-align:center}</style></head>
-<body><h1>Scan WhatsApp</h1><div id="box"></div><p id="st">chargement...</p>
-<script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+#box{background:#fff;padding:12px;border-radius:12px;width:300px;height:300px;display:flex;align-items:center;justify-content:center}
+img{width:276px;height:276px;image-rendering:pixelated}
+h1{font-size:18px;font-weight:500;margin:0 0 14px}p{font-size:13px;opacity:.6;margin:12px 0 0;text-align:center}</style></head>
+<body><h1>Scan WhatsApp</h1><div id="box"><img id="i" alt="QR"></div><p id="st">chargement...</p>
 <script>
 var S = ${JSON.stringify(String(secret || ''))};
-async function tick(){
- try{
-  var r = await fetch('/qrjson?secret=' + encodeURIComponent(S));
-  if(!r.ok){document.getElementById('st').textContent='attente serveur ' + r.status; return;}
-  var j = await r.json();
-  if(j.registered){document.getElementById('st').textContent='deja connecte'; return;}
-  if(!j.qr){document.getElementById('st').textContent='attente du QR...'; return;}
-  var c = document.createElement('canvas');
-  await QRCode.toCanvas(c, j.qr, {width:280, margin:1});
-  var box = document.getElementById('box'); box.innerHTML=''; box.appendChild(c);
-  document.getElementById('st').textContent='a jour ' + new Date().toLocaleTimeString();
- }catch(e){document.getElementById('st').textContent='erreur reseau';}
+var base = '/qr.png?secret=' + encodeURIComponent(S);
+function tick(){
+  var img = document.getElementById('i');
+  img.onload = function(){ document.getElementById('st').textContent = 'a jour ' + new Date().toLocaleTimeString(); };
+  img.onerror = function(){ document.getElementById('st').textContent = 'QR indisponible, nouvelle tentative...'; };
+  img.src = base + '&t=' + Date.now();
 }
 tick(); setInterval(tick, 3000);
 </script></body></html>`;
+
+async function qrPng(req, res) {
+  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) return res.status(401).end();
+  if (!lastQr) return res.status(404).end();
+  try {
+    const buf = await QRCode.toBuffer(lastQr, { type: 'png', width: 552, margin: 1 });
+    res.type('png').set('Cache-Control', 'no-store').send(buf);
+  } catch (e) {
+    console.error('qr render failed', e.message);
+    res.status(500).end();
+  }
+}
+
+app.get('/qr.png', qrPng);
 
 app.get('/qrjson', (req, res) => {
   if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) return res.status(401).json({ error: 'unauthorized' });
