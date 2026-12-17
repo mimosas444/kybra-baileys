@@ -423,19 +423,30 @@ app.get('/diag', (req, res) => {
 });
 
 app.get('/dbcheck', async (req, res) => {
-  const url = process.env.SUPABASE_URL || '';
+  const raw = String(process.env.SUPABASE_URL || '').trim();
   const key = process.env.SUPABASE_SERVICE_KEY || '';
+  const base = raw.replace(/\/(rest|auth)\/v1\/?$/i, '').replace(/\/+$/, '');
   const out = {
-    urlSet: Boolean(url),
+    rawLength: raw.length,
+    trailingSlash: /\/$/.test(raw),
+    hasRestV1: /\/rest\/v1/i.test(raw),
     keySet: Boolean(key),
     keyKind: key.startsWith('sb_secret') ? 'secret-new' : key.startsWith('eyJ') ? 'legacy-jwt' : key ? 'other' : 'none',
-    host: url.replace(/^https?:\/\//, '').split('/')[0],
+    base: base,
   };
   const h = { apikey: key, Authorization: 'Bearer ' + key };
-  if (url && key) {
+  if (base && key) {
+    try {
+      const root = await fetch(base + '/rest/v1/', { headers: h });
+      out.openapi = root.status;
+      if (root.ok) {
+        const j = await root.json();
+        out.tables = Object.keys(j.paths || {}).slice(0, 12);
+      }
+    } catch (e) { out.openapi = 'error:' + e.message; }
     for (const t of ['wa_auth', 'wa_profiles']) {
       try {
-        const r = await fetch(url + '/rest/v1/' + t + '?select=*&limit=1', { headers: h });
+        const r = await fetch(base + '/rest/v1/' + t + '?select=*&limit=1', { headers: h });
         out[t] = r.status;
         if (!r.ok) out[t + 'Body'] = (await r.text()).slice(0, 160);
       } catch (e) { out[t] = 'error:' + e.message; }
@@ -443,7 +454,6 @@ app.get('/dbcheck', async (req, res) => {
   }
   res.json(out);
 });
-
 app.get('/health', (req, res) => {
   res.json({
     ok: true,
