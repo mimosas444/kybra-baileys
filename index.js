@@ -272,6 +272,10 @@ async function handleMessage(msg) {
   const isGroup = jid.endsWith('@g.us');
   const quoted = extractQuoted(msg);
   const meNum = String((sock.user && sock.user.id) || '').split('@')[0].split(':')[0];
+  const meLid = String((sock.user && sock.user.lid) || '').split('@')[0].split(':')[0];
+  const text = extractText(msg).trim();
+  if (!text) return;
+
   if (isGroup) {
     const ext =
       (msg.message || {}).extendedTextMessage ||
@@ -279,8 +283,11 @@ async function handleMessage(msg) {
       (msg.message || {}).videoMessage ||
       {};
     const mentioned = (ext.contextInfo && ext.contextInfo.mentionedJid) || [];
-    const called = mentioned.some((j) => String(j).split('@')[0].split(':')[0] === meNum);
-    const quotedMe = quoted && quoted.author && quoted.author === meNum;
+    const called = mentioned.some((j) => {
+      const id = String(j).split('@')[0].split(':')[0];
+      return id === meNum || (meLid && id === meLid);
+    }) || /\bkybra\b/i.test(text);
+    const quotedMe = quoted && quoted.author && (quoted.author === meNum || (meLid && quoted.author === meLid));
     if (!called && !quotedMe) {
       if (Math.random() < 0.03) await reactTo(jid, msg.key, pick(EMOJIS));
       return;
@@ -288,8 +295,7 @@ async function handleMessage(msg) {
   } else {
     knownJids.add(jid);
   }
-  const text = extractText(msg).trim();
-  if (!text) return;
+
   const now = Date.now();
   if (now - (lastReply.get(jid) || 0) < 2000) return;
   lastReply.set(jid, now);
