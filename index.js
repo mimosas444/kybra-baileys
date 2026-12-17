@@ -8,7 +8,7 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
 } from 'baileys';
-import { aiReply } from './ai.js';
+import { aiReply, aiErrors } from './ai.js';
 import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth } from './store.js';
 
 const PORT = process.env.PORT || 3000;
@@ -16,6 +16,7 @@ const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
 const PHONE = (process.env.WA_PHONE || '').replace(/\D/g, '');
 const PAIR_SECRET = process.env.PAIR_SECRET || '';
 
+const recent = [];
 let sock = null;
 let lastQr = null;
 let starting = false;
@@ -177,12 +178,19 @@ async function handleMessage(msg) {
     const history = await getHistory(jid, 8);
     console.log('ai call', jid, text.slice(0, 40));
     const reply = await aiReply(history, text);
-    if (!reply) return;
+    if (!reply) {
+      recent.push(new Date().toISOString() + ' ai null for ' + jid);
+      if (recent.length > 15) recent.shift();
+      return;
+    }
     await sock.sendMessage(jid, { text: reply });
     console.log('replied', jid, reply.length);
+    recent.push(new Date().toISOString() + ' replied ' + jid + ' ' + reply.length);
     await pushHistory(jid, 'user', text);
     await pushHistory(jid, 'assistant', reply);
   } catch (e) {
+    recent.push(new Date().toISOString() + ' reply failed ' + e.message);
+    if (recent.length > 15) recent.shift();
     console.error('reply failed', e.message);
   }
 }
@@ -190,6 +198,17 @@ async function handleMessage(msg) {
 const app = express();
 
 app.get('/', (req, res) => res.json({ service: 'kybra-baileys', ok: true }));
+
+app.get('/diag', (req, res) => {
+  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) return res.status(401).json({ error: 'unauthorized' });
+  res.json({
+    connected: Boolean(sock && sock.user),
+    userId: sock && sock.user ? sock.user.id : null,
+    aiErrors,
+    recent,
+    uptime: Math.round(process.uptime()),
+  });
+});
 
 app.get('/health', (req, res) => {
   res.json({
