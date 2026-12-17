@@ -102,29 +102,52 @@ async function wikipedia(q) {
   return '';
 }
 
-const SEARCH_HINT = /(cherche|recherche|renseigne|trouve[- ]moi|va voir|verifie|verifie|regarde (sur|le site|la page|voir)|actualit|derni[ee]res? (news|nouvelles|infos)|aujourd'?hui|en ce moment|prix (actuel|du|de la)|c'?est (qui|quoi)|qui est|combien (coute|coute)|meteo|meteo|resultat|resultat|score|sortie (du|de la))/i;
+const SEARCH_HINT = /(cherche|recherche|renseigne|trouve[- ]moi|va voir|visite|ouvre|consulte|regarde (sur|le site|la page|voir|ce lien)|lien|le site|actualit|derni[ee]res? (news|nouvelles|infos)|aujourd'?hui|en ce moment|prix (actuel|du|de la)|c'?est (qui|quoi)|qui est|combien (coute|coute)|meteo|resultat|score|sortie (du|de la))/i;
+
+async function ddgHtml(q) {
+  try {
+    const r = await fetch('https://lite.duckduckgo.com/lite/?q=' + encodeURIComponent(q), {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36', 'Accept-Language': 'fr,en;q=0.8' },
+    });
+    if (!r.ok) { note('ddg html ' + r.status); return ''; }
+    const html = await r.text();
+    const out = [];
+    const re = /<a[^>]*class="result-link"[^>]*>([\s\S]*?)<\/a>/gi;
+    let m;
+    while ((m = re.exec(html)) && out.length < 6) out.push(stripHtml(m[1]));
+    const re2 = /<td[^>]*class="result-snippet"[^>]*>([\s\S]*?)<\/td>/gi;
+    let n;
+    while ((n = re2.exec(html)) && out.length < 12) out.push(stripHtml(n[1]).slice(0, 260));
+    return out.join('\n').slice(0, 2200);
+  } catch (e) { note('ddg html failed ' + e.message); return ''; }
+}
 
 async function webContext(text) {
-  const urls = (String(text).match(/https?:\/\/[^\s<>"']+/g) || []).slice(0, 2);
+  let t = String(text || '');
+  const urls = (t.match(/https?:\/\/[^\s<>"']+/g) || []).slice(0, 2);
+  if (!urls.length) {
+    const bare = t.match(/\b((?:[a-z0-9-]+\.)+(?:com|ht|org|net|io|co|fr|ai|app|dev|me|info|gov|edu))(?:\/[^\s]*)?\b/i);
+    if (bare) urls.push('https://' + bare[1]);
+  }
   if (urls.length) {
     const pages = [];
     for (const u of urls) { const pg = await fetchPage(u); if (pg) pages.push(pg); }
-    return pages.join('\n\n');
+    if (pages.length) return pages.join('\n\n');
+    note('page not reachable ' + urls.join(','));
   }
-  if (!SEARCH_HINT.test(text)) return '';
-  const q = String(text).replace(/https?:\/\/\S+/g, '').slice(0, 200).trim();
+  if (!SEARCH_HINT.test(t)) return '';
+  const q = t.replace(/https?:\/\/\S+/g, '').slice(0, 200).trim();
   if (q.length < 3) return '';
-  const [d, w] = await Promise.all([duck(q), wikipedia(q)]);
-  return [d, w].filter(Boolean).join('\n').slice(0, 2600);
+  const [d, w, h] = await Promise.all([duck(q), wikipedia(q), ddgHtml(q)]);
+  return [h, d, w].filter(Boolean).join('\n').slice(0, 3000);
 }
-
 const cooldown = new Map();
 function cooling(model) { return Date.now() < (cooldown.get(model) || 0); }
 function cool(model, ms, why) { cooldown.set(model, Date.now() + ms); note(why + ' ' + model); }
 
 const GEMINI_MODELS = [];
 if (process.env.GEMINI_MODEL) GEMINI_MODELS.push(process.env.GEMINI_MODEL);
-for (const m of ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest', 'gemini-2.0-flash-lite']) {
+for (const m of ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash']) {
   if (!GEMINI_MODELS.includes(m)) GEMINI_MODELS.push(m);
 }
 const GEMINI_KEYS = [process.env.GEMINI_API_KEY, process.env.GEMINI_API_KEY_2].filter(Boolean);
