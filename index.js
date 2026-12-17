@@ -80,11 +80,15 @@ async function start() {
       browser: ['Kybra', 'Chrome', '1.0.0'],
     });
 
+    let backupTimer = null;
+    const scheduleBackup = () => {
+      if (backupTimer) clearTimeout(backupTimer);
+      backupTimer = setTimeout(() => { backupAuth(); }, 1500);
+    };
+
     sock.ev.on('creds.update', async () => {
       await saveCreds();
-      if (sock && sock.authState && sock.authState.creds && sock.authState.creds.registered) {
-        backupAuth();
-      }
+      scheduleBackup();
     });
 
     sock.ev.on('connection.update', async (u) => {
@@ -105,6 +109,8 @@ async function start() {
         console.log('connected as', sock.user && sock.user.id);
         lastQr = null;
         pairingCode = null;
+        await saveCreds();
+        setTimeout(() => { backupAuth(); }, 2000);
       }
       if (connection === 'close') {
         const code =
