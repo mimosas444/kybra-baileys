@@ -8,7 +8,7 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
 } from 'baileys';
-import { aiReply, aiErrors } from './ai.js';
+import { aiReply, aiErrors, aiState } from './ai.js';
 import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth } from './store.js';
 
 const PORT = process.env.PORT || 3000;
@@ -205,6 +205,7 @@ app.get('/diag', (req, res) => {
     connected: Boolean(sock && sock.user),
     userId: sock && sock.user ? sock.user.id : null,
     aiErrors,
+    aiState,
     recent,
     uptime: Math.round(process.uptime()),
   });
