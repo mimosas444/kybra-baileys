@@ -189,6 +189,15 @@ function extractText(msg) {
 }
 
 function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+function humanDelay(text, reply) {
+  const n = (text || '').length + Math.floor((reply || '').length / 2);
+  let base = 1800;
+  if (n > 140) base = 3800;
+  else if (n > 60) base = 2900;
+  else if (n > 25) base = 2200;
+  return base + Math.floor(Math.random() * 700);
+}
 function note(m) { recent.push(new Date().toISOString() + ' ' + m); if (recent.length > 25) recent.shift(); }
 
 async function reactTo(jid, key, emoji) {
@@ -211,12 +220,7 @@ async function handleMessage(msg) {
       const list = statuses.get(who) || [];
       list.unshift({ id: msg.key.id, ts: Date.now() });
       statuses.set(who, list.slice(0, 10));
-      if (who.split('@')[0].split(':')[0] === OWNER_PHONE) {
-        try {
-          await sock.sendMessage('status@broadcast', { react: { text: pick(EMOJIS), key: msg.key } }, { statusJidList: [who] });
-          note('status react ' + who);
-        } catch (e) { note('status react failed ' + e.message); }
-      }
+
     }
     return;
   }
@@ -240,6 +244,20 @@ async function handleMessage(msg) {
   lastReply.set(jid, now);
 
   try {
+    try { await sock.readMessages([msg.key]); } catch (e) { note('read receipt failed ' + e.message); }
+
+    if (/statut|status/i.test(text)) {
+      const mine = statuses.get(jid) || [];
+      if (mine.length) {
+        for (const st of mine.slice(0, 3)) {
+          try {
+            await sock.sendMessage('status@broadcast', { react: { text: pick(EMOJIS), key: { remoteJid: 'status@broadcast', id: st.id, participant: jid } } }, { statusJidList: [jid] });
+          } catch (e) { note('status react failed ' + e.message); }
+        }
+        note('status reacted for ' + jid);
+      }
+    }
+
     await sock.sendPresenceUpdate('composing', jid);
     const history = await getHistory(jid, 8);
     console.log('ai call', jid, text.slice(0, 40));
@@ -249,6 +267,8 @@ async function handleMessage(msg) {
       if (recent.length > 15) recent.shift();
       return;
     }
+    const wait = humanDelay(text, reply);
+    await new Promise((r) => setTimeout(r, wait));
     await sock.sendMessage(jid, { text: reply });
     if (!isGroup && Math.random() < 0.45) await reactTo(jid, msg.key, pick(EMOJIS));
     console.log('replied', jid, reply.length);
