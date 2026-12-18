@@ -10,6 +10,7 @@ import makeWASocket, {
 } from 'baileys';
 import { aiReply, aiFacts, aiErrors, aiState } from './ai.js';
 import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile } from './store.js';
+import { handleCommand, moderateGroup, sendOwnerCard, sendMenu, sendChannel, startFeatures, botAdmin, moderationOff, stats as featureStats } from './features.js';
 
 const PORT = process.env.PORT || 3000;
 const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
@@ -121,6 +122,7 @@ async function start() {
         pairingCode = null;
         await saveCreds();
         setTimeout(() => { backupAuth(); }, 2000);
+        startFeatures(() => sock, aiReply);
       }
       if (connection === 'close') {
         const code =
@@ -279,6 +281,15 @@ async function handleMessage(msg) {
   const meLid = String((sock.user && sock.user.lid) || '').split('@')[0].split(':')[0];
   const text = extractText(msg).trim();
   if (!text) return;
+  const sender = msg.key.participant || jid;
+  const pushName = msg.pushName || '';
+
+  if (isGroup) {
+    try {
+      const moderated = await moderateGroup({ sock, msg, jid, text, sender, pushName });
+      if (moderated) return;
+    } catch (e) { note('moderation failed ' + e.message); }
+  }
 
   if (isGroup) {
     const ext =
@@ -300,6 +311,11 @@ async function handleMessage(msg) {
     knownJids.add(jid);
   }
 
+  try {
+    const handled = await handleCommand({ sock, msg, jid, isGroup, text, sender, pushName });
+    if (handled) return;
+  } catch (e) { note('command failed ' + e.message); }
+
   const now = Date.now();
   if (now - (lastReply.get(jid) || 0) < 2000) return;
   lastReply.set(jid, now);
@@ -320,7 +336,7 @@ async function handleMessage(msg) {
     }
 
     await sock.sendPresenceUpdate('composing', jid);
-    const history = await getHistory(jid, 10);
+    const history = await getHistory(jid, 16);
     console.log('ai call', jid, text.slice(0, 40));
     const facts = await getProfile(jid);
     const ginfo = isGroup ? await groupInfo(jid) : { name: '', members: 0 };
@@ -331,21 +347,34 @@ async function handleMessage(msg) {
       members: ginfo.members,
       quoted,
       facts,
+      now: new Date().toLocaleString('fr-FR', { timeZone: 'America/Port-au-Prince', dateStyle: 'full', timeStyle: 'short' }),
+      admin: isGroup ? await botAdmin(sock, jid) : false,
+      modOff: isGroup ? moderationOff(jid) : false,
     };
-    const reply = await aiReply(history, text, meta);
+    let reply = await aiReply(history, text, meta);
     if (!reply) {
       recent.push(new Date().toISOString() + ' ai null for ' + jid);
       if (recent.length > 15) recent.shift();
       return;
     }
+    const tokens = {
+      card: /\[\[CARD\]\]/i.test(reply),
+      menu: /\[\[MENU\]\]/i.test(reply),
+      channel: /\[\[CHANNEL\]\]/i.test(reply),
+    };
+    reply = String(reply).replace(/\[\[(CARD|MENU|CHANNEL)\]\]/gi, '').replace(/\n{2,}/g, '\n').trim();
     const wait = humanDelay(text, reply);
     await new Promise((r) => setTimeout(r, wait));
-    await sock.sendMessage(jid, { text: reply }, isGroup ? { quoted: msg } : undefined);
+    if (reply) await sock.sendMessage(jid, { text: reply }, isGroup ? { quoted: msg } : undefined);
+    if (tokens.card) await sendOwnerCard(sock, jid, isGroup ? msg : null).catch((e) => note('card failed ' + e.message));
+    if (tokens.menu) await sendMenu(sock, jid, isGroup ? msg : null).catch((e) => note('menu failed ' + e.message));
+    if (tokens.channel) await sendChannel(sock, jid, isGroup ? msg : null).catch((e) => note('channel failed ' + e.message));
+    if (!reply && !tokens.card && !tokens.menu && !tokens.channel) return;
     if (!isGroup && Math.random() < 0.15) await reactTo(jid, msg.key, pick(EMOJIS));
     console.log('replied', jid, reply.length);
     recent.push(new Date().toISOString() + ' replied ' + jid + ' ' + reply.length);
     await pushHistory(jid, 'user', text);
-    await pushHistory(jid, 'assistant', reply);
+    if (reply) await pushHistory(jid, 'assistant', reply);
     const seen = (msgCount.get(jid) || 0) + 1;
     msgCount.set(jid, seen);
     if (seen % 4 === 0) {
@@ -421,6 +450,7 @@ app.get('/diag', (req, res) => {
     contacts: contactIds.size,
     groupIntro: groupIntro.length,
     lastStatusPosted,
+    features: featureStats,
     recent,
     uptime: Math.round(process.uptime()),
   });
