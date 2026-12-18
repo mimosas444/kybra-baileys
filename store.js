@@ -120,3 +120,37 @@ export async function saveProfile(jid, facts) {
     if (!r.ok) console.log('saveProfile http', r.status, (await r.text()).slice(0, 200));
   } catch (e) { console.error('saveProfile failed', e.message); }
 }
+
+// --- taches planifiees (rappels, marqueurs de publication) stockees dans wa_memory ---
+const localTasks = new Map();
+
+export async function saveTask(task) {
+  if (!task || !task.id) return;
+  if (!enabled) { localTasks.set(task.id, task); return; }
+  try {
+    await fetch(URL + '/rest/v1/wa_memory?jid=eq.' + encodeURIComponent('task:' + task.id), { method: 'DELETE', headers: headers() });
+    await fetch(URL + '/rest/v1/wa_memory', {
+      method: 'POST',
+      headers: headers({ Prefer: 'return=minimal' }),
+      body: JSON.stringify([{ jid: 'task:' + task.id, role: 'task', content: JSON.stringify(task) }]),
+    });
+  } catch (e) { console.error('saveTask failed', e.message); localTasks.set(task.id, task); }
+}
+
+export async function listTasks() {
+  if (!enabled) return Array.from(localTasks.values());
+  try {
+    const r = await fetch(URL + '/rest/v1/wa_memory?role=eq.task&select=jid,content&limit=200', { headers: headers() });
+    if (!r.ok) return Array.from(localTasks.values());
+    const rows = await r.json();
+    return (rows || []).map((row) => { try { return JSON.parse(row.content); } catch (e) { return null; } }).filter(Boolean);
+  } catch (e) { return Array.from(localTasks.values()); }
+}
+
+export async function removeTask(id) {
+  localTasks.delete(id);
+  if (!enabled) return;
+  try {
+    await fetch(URL + '/rest/v1/wa_memory?jid=eq.' + encodeURIComponent('task:' + id), { method: 'DELETE', headers: headers() });
+  } catch (e) { console.error('removeTask failed', e.message); }
+}
