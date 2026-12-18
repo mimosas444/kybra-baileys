@@ -1,33 +1,28 @@
-# Kybra sur WhatsApp (appareil lie / Baileys)
+# Kybra — assistant WhatsApp (Baileys)
 
-Serveur Node qui se connecte a WhatsApp comme un appareil lie (code d'appairage a 8 caracteres), repond aux messages prives avec l'IA, et garde la session dans Supabase pour survivre aux redemarrages.
+Bot WhatsApp multi-appareils pour le compte +509 4618 2208, heberge sur Render.
 
-## Ce qu'il faut
-1. Le numero inscrit dans WhatsApp sur le telephone (obligatoire avant tout appairage).
-2. Un compte Supabase gratuit (session + historique).
-3. Un compte Render gratuit (hebergement).
-4. Un pinger gratuit (cron-job.org) pour eviter l'endormissement.
+## Ce qu'il fait
 
-## Etapes
-### 1. Supabase
-- Creer un projet, puis SQL Editor : coller et executer `schema.sql`.
-- Project Settings > API : noter `Project URL` et la cle `service_role` (secrete).
+- Reponses IA en francais / creole / anglais (Groq, bascule Gemini), recherche web.
+- Memoire par contact (table `wa_profiles`).
+- Fiche contact du createur a la demande (`/contact`, ou question explicite).
+- Rappels et messages programmes : « rappelle-moi dans 20 min de … », « rappelle-moi demain a 8h de … », `/rappels`, `/annule 2`.
+- Groupes : `/groupe Nom` cree le groupe (sans ajouter personne) et donne le lien, `/lien` renvoie le lien d invitation.
+- Moderation (si Kybra est admin) : insulte = message supprime + avertissement, deuxieme fois = exclusion. `/mod on|off`, `/avertir @membre`, `/expulser @membre`, `/insultes`.
+- Sondages cliquables : `/sondage Question | Choix 1 | Choix 2`.
+- Chaine WhatsApp : `/chaine`, `/pub`, publication hebdomadaire (lundi 9h, Haiti).
+- Menu complet : `/menu`.
 
-### 2. Render
-- New > Web Service, connecter le depot (ou Blueprint avec `render.yaml`).
-- Plan Free, runtime Node, build `npm install`, start `npm start`.
-- Variables d'environnement : `WA_PHONE` (50946182208), `PAIR_SECRET` (long), `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `GROQ_API_KEY` et/ou `GEMINI_API_KEY`.
-- Attendre que le service soit "Live" et que `/health` reponde.
+## Liens
 
-### 3. Appairage
-- Ouvrir `https://<ton-app>.onrender.com/pair?secret=<PAIR_SECRET>` : la page renvoie un code du type `ABCD-EFGH`.
-- Sur le telephone : WhatsApp > Appareils connectes > Connecter un appareil > Connecter avec un numero de telephone > saisir le code.
-- `/health` doit alors afficher `connected: true`.
+- Sante : `/health` — Diagnostic : `/diag?secret=…`
+- Appairage : `/qr?secret=…` ou code a 8 caracteres sur `/code?secret=…`
 
-### 4. Empecher la mise en veille
-- cron-job.org : une tache toutes les 10 minutes sur `https://<ton-app>.onrender.com/health`.
+## Variables d'environnement
 
-## Notes
-- 750 heures gratuites par mois chez Render : un seul service, sinon suspension.
-- Baileys est non officiel : risque de bannissement du numero, a garder en tete.
-- Si la session est perdue (appareil delie depuis le telephone), relancer `/pair`.
+`WA_PHONE`, `PAIR_SECRET`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `OWNER_PHONE`, `OWNER_NAME`, `CHANNEL_URL`, `CHANNEL_JID`.
+
+## Deploiement
+
+Push sur `main` -> Render redeploie. Les rappels en attente sont stockes dans Supabase (`wa_memory`, role `task`) et survivent aux redemarrages.
