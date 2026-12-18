@@ -59,7 +59,7 @@ function fmt(d) {
 
 export function parseReminder(text) {
   const s = norm(text);
-  if (!/(rappelle|rappel|remind)/.test(s)) return null;
+  if (!/(rappelle[- ]?moi|fais[- ]?moi un rappel|un rappel|^\/?rappel\b|remind me|reminder)/.test(s)) return null;
   const now = new Date();
   let at = null;
   let m = s.match(/dans\s+(\d{1,3})\s*(minutes?|mins?|mn|m|heures?|hrs?|h)\b/);
