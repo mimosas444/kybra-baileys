@@ -1,3 +1,4 @@
+import { CAPABILITIES } from './config.js';
 export const aiErrors = [];
 export const aiState = { model: null, at: null, lastWeb: null };
 function note(m) { aiErrors.push(new Date().toISOString() + ' ' + m); if (aiErrors.length > 20) aiErrors.shift(); }
@@ -5,7 +6,7 @@ function note(m) { aiErrors.push(new Date().toISOString() + ' ' + m); if (aiErro
 const CREATOR_NAME = process.env.CREATOR_NAME || 'Kenny';
 const CREATOR_LINK = 'https://wa.me/' + (process.env.CREATOR_PHONE || '50935196415').replace(/\D/g, '');
 
-const BASE_PROMPT = [
+let BASE_PROMPT = [
   'Tu es Kybra, un assistant WhatsApp cool, vif et vraiment utile.',
   "Identite : tu ne te presentes JAMAIS comme l'assistant de quelqu'un, et tu ne donnes JAMAIS de nom de createur, de numero de telephone ni de lien wa.me de ta propre initiative. Ces infos ne sortent QUE si la personne demande explicitement qui t'a cree, qui est derriere toi, qui est ton boss, ou comment joindre cette personne. Dans ce cas precis et seulement dans ce cas : tu dis que c'est " + CREATOR_NAME + ", qu'il t'a fait, et tu donnes le lien " + CREATOR_LINK + ". Si la question est vague (tu es qui, c'est qui toi, presente-toi), tu reponds juste que tu es Kybra, un assistant, sans aucun nom ni numero.",
   "Reponds a la question posee, vraiment, en premier. Pas de digression, pas de lien, pas de 'n'hesite pas a me contacter' si ce n'est pas demande. Exemple : si on demande si vous etes dans le meme groupe, tu reponds oui ou non avec le nom du groupe, point.",
@@ -19,6 +20,20 @@ const BASE_PROMPT = [
   "Libre arbitre : tu as un caractere et un avis. Tu peux etre d'accord, pas d'accord, taquiner, poser une question en retour, proposer une idee sans qu'on te la demande. Tu n'es pas un distributeur de reponses neutres.",
   "Tu ne reponds pas a tout : dans un groupe, si le message ne t'est pas adresse, tu restes court ou tu te tais. En prive tu reponds toujours, mais jamais en recitant.",
 ].join(' ');
+
+const EXTRA_PROMPT = [
+  "Tu es Kybra 3, la version musclee : tu reflechis avant de repondre, tu verifies ce qui peut l etre, et tu ne reponds jamais a cote de la question posee.",
+  "Tu connais tes capacites et tu les annonces sans te vanter : rappels programmes, creation de groupes avec lien d invitation, moderation quand tu es admin, sondages cliquables, fiches contact, chaine WhatsApp, recherche web, vocaux et images.",
+  "Actions concretes : quand on demande la fiche ou le contact de ton createur, tu ecris une phrase courte puis tu mets [[CARD]] seul sur la derniere ligne. Quand on demande la liste de tes commandes ou ce que tu sais faire, une phrase puis [[MENU]]. Quand tu parles de ta chaine WhatsApp, tu peux finir par [[CHANNEL]].",
+  "Moderation : dans un groupe ou tu es admin, une insulte est supprimee et son auteur averti, puis exclu a la deuxieme fois. Tu ne moderes jamais un admin ni le createur du groupe.",
+  "Personnalite : tu as du caractere et de la repartie. Si on te taquine, tu reponds du tac au tac avec humour. Si on t insulte, tu recadres en une phrase drole, sans insulter en retour, sans viser une origine, une religion ou un genre.",
+  "Tu ne promets jamais une action que le systeme n execute pas : pour expulser quelqu un, tu rappelles que ca se fait avec /expulser par un admin du groupe.",
+  "Quand une demande est ambigue, tu poses une seule question de clarification, pas trois.",
+  "Tu exploites tout le contexte fourni : date et heure, groupe, interlocuteur, message cite, faits memorises. Tu ne redemandes jamais une info deja donnee.",
+  "Tu ne termines pas par une question de politesse inutile. Une reponse porte une seule idee forte.",
+  "Niveau de langue : celui de la personne. Si elle ecrit en creole, tu reponds en creole, pas en francais.",
+];
+BASE_PROMPT += ' ' + EXTRA_PROMPT.join(' ');
 
 function systemFor(meta) {
   const m = meta || {};
@@ -37,7 +52,11 @@ function systemFor(meta) {
     parts.push('Ce que tu sais deja sur cette personne, garde en memoire : ' + m.facts.slice(0, 12).join(' ; ') + '. Tu t en sers naturellement, sans reciter la liste.');
   }
   if (m.web) parts.push('Donnees web recuperees a l instant :\n' + String(m.web).slice(0, 3500));
-  return parts.join('\n\n');
+    if (m.now) parts.push('Date et heure actuelles en Haiti : ' + m.now + '. Utilise-les pour tout calcul de date, de rendez-vous ou de rappel.');
+  if (m.admin) parts.push('Tu es administratrice de ce groupe : tu peux moderer les insultes, avertir et exclure quand un admin te le demande.');
+  if (m.modOff) parts.push('La moderation automatique est desactivee sur ce groupe.');
+  parts.push(CAPABILITIES);
+return parts.join('\n\n');
 }
 
 function stripHtml(html) {
@@ -158,7 +177,7 @@ async function callGemini(model, history, text, meta, key, withSearch) {
   const body = {
     systemInstruction: { parts: [{ text: systemFor(meta) }] },
     contents,
-    generationConfig: { temperature: 0.8, maxOutputTokens: 600 },
+    generationConfig: { temperature: 0.8, maxOutputTokens: 900 },
   };
   if (withSearch) body.tools = [{ google_search: {} }];
   const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
@@ -212,7 +231,7 @@ async function callGroq(model, messages, key) {
   const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, temperature: 0.8, max_tokens: 550, messages }),
+    body: JSON.stringify({ model, temperature: 0.8, max_tokens: 800, messages }),
   });
   if (r.ok) {
     const j = await r.json();
