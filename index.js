@@ -16,7 +16,7 @@ import {
   resolveGroup, getGroupConfig, sendAnnouncement, rememberMessage, onParticipantsUpdate,
   adminStatusMap, generateAndSendImage,
 } from './features.js';
-import { VERSION, OWNER_NAME, OWNER_PHONE, OWNER_PHONES } from './config.js';
+import { VERSION, OWNER_NAME, OWNER_PHONE, OWNER_PHONES, WEBNOTE_URL } from './config.js';
 
 const PORT = process.env.PORT || 3000;
 const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
@@ -450,7 +450,7 @@ async function handleMessage(msg) {
 const app = express();
 app.use(express.json({ limit: '200kb' }));
 
-app.get('/', (req, res) => res.json({ service: 'kybra-baileys', ok: true, version: VERSION }));
+app.get('/', (req, res) => res.json({ service: 'kybra-baileys', ok: true, version: VERSION, cardUrl: WEBNOTE_URL }));
 
 function secretOk(req) {
   if (!PAIR_SECRET) return false;
@@ -508,6 +508,7 @@ app.get('/diag', (req, res) => {
   res.json({
     connected: Boolean(sock && sock.user),
     version: VERSION,
+    cardUrl: WEBNOTE_URL,
     userId: sock && sock.user ? sock.user.id : null,
     aiErrors,
     aiState,
