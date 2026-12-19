@@ -328,9 +328,9 @@ async function handleMessage(msg) {
 
   // stickers entrants : on les garde et on repond avec un sticker
   if ((msg.message || {}).stickerMessage) {
-    await saveIncomingSticker(sock, msg).catch(() => null);
+    const incomingSticker = await saveIncomingSticker(sock, msg).catch(() => null);
     const calledSticker = isGroup ? isCalled(msg, text, meNum, meLid) || /^\//.test(text) : true;
-    if (calledSticker) await replyWithSticker(sock, jid, null).catch(() => false);
+    if (calledSticker) await replyWithSticker(sock, jid, incomingSticker).catch(() => false);
     if (!text) return;
   }
 
@@ -354,7 +354,7 @@ async function handleMessage(msg) {
 
   // confirmation d un sondage / evenement en attente
   if (hasPending(jid)) {
-    const done = await confirmPending(sock, jid, text).catch(() => false);
+    const done = await confirmPending(sock, jid, text, senderPn || sender).catch(() => false);
     if (done) {
       await pushHistory(jid, 'user', text).catch(() => {});
       return;
