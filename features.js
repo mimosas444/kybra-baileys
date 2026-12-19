@@ -1,7 +1,7 @@
 // Commandes, moderation, rappels, sondages, evenements, statuts et stickers.
 import fs from 'node:fs';
 import path from 'node:path';
-import { downloadMediaMessage, generateWAMessageFromContent } from 'baileys';
+import { downloadMediaMessage } from 'baileys';
 import { listTasks, saveTask, removeTask } from './store.js';
 import {
   MENU_TEXT, ANNOUNCE_TEXT, OWNER_NAME, OWNER_PHONE, OWNER_PHONES, CHANNEL_URL, CHANNEL_JID,
@@ -586,7 +586,10 @@ export async function proposeEvent(sock, jid, ev, quoted) {
 
 async function sendEvent(sock, jid, ev) {
   try {
-    const msg = generateWAMessageFromContent(jid, {
+    const mod = await import('baileys');
+    const genFrom = mod.generateWAMessageFromContent || (mod.default && mod.default.generateWAMessageFromContent);
+    if (!genFrom) return false;
+    const msg = genFrom(jid, {
       eventMessage: {
         name: ev.name,
         description: ev.description || '',
