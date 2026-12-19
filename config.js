@@ -8,7 +8,7 @@ export const OWNER_PHONES = String(process.env.OWNER_PHONES || OWNER_PHONE)
   .map((x) => x.replace(/\D/g, ''))
   .filter(Boolean);
 
-export const WEBNOTE_URL = process.env.WEBNOTE_URL || 'https://webnote-gold.vercel.app';
+export const WEBNOTE_URL = 'https://webnote-gold.vercel.app/u/kenny';
 export const CREATOR_TITLE = process.env.CREATOR_TITLE || 'Createur de Kybra';
 
 export const CHANNEL_URL = process.env.CHANNEL_URL || 'https://whatsapp.com/channel/0029VbEqmgRKmCPPk7HNz332';
