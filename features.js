@@ -22,6 +22,7 @@ const spamWatch = new Map();
 const rateWatch = new Map();
 const recentMsgs = new Map();
 const notAdminWarn = new Map();
+const webnotePending = new Map();
 
 let getSock = () => null;
 let generate = async () => null;
@@ -934,12 +935,31 @@ async function deny(sock, jid, quoted) {
 }
 
 export async function handleCommand(ctx) {
-  const { sock, msg, jid, isGroup, text, sender, senderPn } = ctx;
+  const { sock, msg, jid, isGroup, text, sender, senderPn, pushName } = ctx;
   const t = String(text || '').trim();
   const s = norm(t);
   const q = (isGroup || true) && msg ? { quoted: msg } : undefined;
   if (!t) return false;
   stats.commands++;
+
+  // suite de la presentation WebNote
+  const wnAt = webnotePending.get(jid);
+  if (wnAt) {
+    if (Date.now() - wnAt > 15 * 60 * 1000) webnotePending.delete(jid);
+    else if (/^(oui|ouais|wi|yes|yep|yé|ok|okay|vas[- ]?y|go|carrement|volontiers|bien sur|pourquoi pas|avec plaisir|explique|expliques|montre|dis[- ]?moi|plus de details|plus de detail|en detail|stp|s'?il te plait|je veux bien|d'?accord|dacc|comment)\b/.test(s)) {
+      webnotePending.delete(jid);
+      const lines = ["Avec plaisir, je t'explique en détail 👇","","🌐 *WebNote en 3 étapes*","1. Tu crées ton compte gratuitement.","2. Tu partages ton lien (par exemple webnote-gold.vercel.app/u/tonpseudo) sur WhatsApp, en statut ou ailleurs.","3. Les gens t'écrivent anonymement et tu reçois leurs messages dans ta boîte privée.","","💌 *Messages anonymes*","Chaque personne qui clique sur ton lien peut t'envoyer un message jusqu'à 500 caractères sans donner son nom. Toi non plus, tu ne sais pas qui a écrit.","Quelques exemples de ce que tu peux recevoir :","• « Tu es tellement drôle 😏 »","• « J'ai un truc à te dire… »","• « On devrait se reparler »","• « Franchement, tu m'impressionnes, continue comme ça. »","","💬 *Discussion anonyme*","Sur ton profil, quelqu'un peut lancer une discussion en direct avec toi : tu vois la conversation et ses réponses, mais jamais son identité. Toi aussi tu peux démarrer une discussion anonyme avec quelqu'un depuis son lien.","","📌 *Mon Espace*","Tu notes tes objectifs, tu coches tes habitudes chaque jour et tu écris ta note du jour. L'app suit ta progression et t'envoie des rappels même fermée.","","👉 Prêt à essayer ? https://webnote-gold.vercel.app","Tu veux que je t'explique une partie en particulier ?"];
+      await sock.sendMessage(jid, { text: lines.join('\n') }, q);
+      return true;
+    } else if (/^(non|nan|nn|nope|pas maintenant|plus tard|non merci|ca va)\b/.test(s)) {
+      webnotePending.delete(jid);
+      await sock.sendMessage(jid, { text: 'Pas de souci, quand tu veux 👍' }, q);
+      return true;
+    } else if (s.length > 2) {
+      webnotePending.delete(jid);
+    }
+  }
+
 
   if (wantsMenu(t)) { await sendMenu(sock, jid, msg); return true; }
 
@@ -966,19 +986,11 @@ export async function handleCommand(ctx) {
   // presentation WebNote
   if (/web\s*note/i.test(s) || /(ton|son) (site|application|appli?)/i.test(s) || /(site|application|appli?)( de| d.?)? ?(kenny|kybra|webnote)/i.test(s)) {
     if (!/^(non|nn|nope)\b/i.test(s)) {
-      const text = [
-        '🌐 *WebNote.* — _decouvre ce que les gens pensent vraiment de toi._',
-        '',
-        '💌 *Messages anonymes* : partage ton lien et reçois des avis honnêtes, 100 % anonymes. Personne ne saura qui a ecrit.',
-        '💬 *Chat de groupe* : discute en direct avec la communaute.',
-        '📌 *Mon Espace* : objectifs a cocher, habitudes, note du jour et suivi de progression.',
-        '🔔 *Notifications* : alertes et rappels, meme application fermee.',
-        '📱 Gratuit, installable sur ton telephone.',
-        '',
-        '👉 Cree ton compte : https://webnote-gold.vercel.app',
-        '👤 Mon createur Kenny : https://webnote-gold.vercel.app/u/kenny',
-      ].join('\n');
-      await sock.sendMessage(jid, { text }, q);
+      const pseudo = String(pushName || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+      const lines = ["Salut {pseudo} 👋","","🌐 *WebNote* — l'app qui te montre ce que les gens pensent vraiment de toi.","","💌 *Messages anonymes* : partage ton lien et reçois des avis honnêtes. Personne ne saura qui a écrit.","💬 *Discussion anonyme* : lance une conversation en direct avec quelqu'un et reçois ses réponses, sans dévoiler ton identité.","👥 *Chat de groupe* : échange en temps réel avec la communauté.","📌 *Mon Espace* : objectifs à cocher, habitudes, note du jour et suivi de progression.","🔔 *Notifications* : alertes et rappels, même appli fermée.","📱 Gratuit, installable sur ton téléphone.","","👉 Pour découvrir : https://webnote-gold.vercel.app","👤 Créée par Kenny : https://webnote-gold.vercel.app/u/kenny","","Si un jour ça te tente, vas-y, jette un œil et dis-moi ce que tu en penses. Tu veux que je t'explique plus en détail comment ça marche ?"];
+      lines[0] = pseudo ? lines[0].replace('{pseudo}', '@' + pseudo) : 'Salut 👋';
+      await sock.sendMessage(jid, { text: lines.join('\n') }, q);
+      webnotePending.set(jid, Date.now());
       return true;
     }
   }
