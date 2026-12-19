@@ -964,7 +964,7 @@ export async function handleCommand(ctx) {
   }
 
   // presentation WebNote
-  if (/web\s*note/i.test(s) || /(ton|le|son) (site|application|appli?)/i.test(s)) {
+  if (/web\s*note/i.test(s) || /(ton|son) (site|application|appli?)/i.test(s) || /(site|application|appli?)( de| d.?)? ?(kenny|kybra|webnote)/i.test(s)) {
     if (!/^(non|nn|nope)\b/i.test(s)) {
       const text = [
         '🌐 *WebNote.* — _decouvre ce que les gens pensent vraiment de toi._',
