@@ -9,22 +9,30 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
 } from 'baileys';
 import { aiReply, aiFacts, aiErrors, aiState } from './ai.js';
-import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile } from './store.js';
-import { handleCommand, moderateGroup, sendOwnerCard, sendMenu, sendChannel, startFeatures, botAdmin, moderationOff, stats as featureStats } from './features.js';
+import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV } from './store.js';
+import {
+  handleCommand, moderateGroup, startFeatures, botAdmin, moderationOff, confirmPending, hasPending,
+  saveIncomingSticker, replyWithSticker, stats as featureStats, publishStatus, applyGroupConfig,
+  resolveGroup, getGroupConfig, sendAnnouncement,
+} from './features.js';
+import { VERSION, OWNER_NAME, OWNER_PHONE, OWNER_PHONES } from './config.js';
 
 const PORT = process.env.PORT || 3000;
 const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
 const PHONE = (process.env.WA_PHONE || '').replace(/\D/g, '');
 const PAIR_SECRET = process.env.PAIR_SECRET || '';
-const OWNER_PHONE = (process.env.OWNER_PHONE || '50935196415').replace(/\D/g, '');
-const OWNER_NAME = process.env.OWNER_NAME || 'Kenny';
-const EMOJIS = ['', '', '', '', 'a', '', ''];
+const EMOJIS = ['🔥', '👌', '😄', '💯', '🙌', '✨', '👀'];
+const idOf = (j) => String(j || '').split('@')[0].split(':')[0];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 const contactIds = new Set();
 const knownJids = new Set();
 const statuses = new Map();
 const groupIntro = [];
-let lastStatusPosted = '';
-let lastStatusTry = 0;
+const announced = new Map();
+const lastReply = new Map();
+const msgCount = new Map();
+const groupCache = new Map();
 
 const recent = [];
 let sock = null;
@@ -33,6 +41,11 @@ let starting = false;
 let pairingCode = null;
 
 fs.mkdirSync(AUTH_DIR, { recursive: true });
+
+function note(m) {
+  recent.push(new Date().toISOString() + ' ' + m);
+  if (recent.length > 30) recent.shift();
+}
 
 async function backupAuth() {
   try {
@@ -75,7 +88,7 @@ async function start() {
     if (sock) {
       try { sock.end(undefined); } catch (e) {}
       sock = null;
-      await new Promise((r) => setTimeout(r, 1500));
+      await sleep(1500);
     }
     await restoreAuth();
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
@@ -122,7 +135,12 @@ async function start() {
         pairingCode = null;
         await saveCreds();
         setTimeout(() => { backupAuth(); }, 2000);
-        startFeatures(() => sock, aiReply);
+        startFeatures(
+          () => sock,
+          aiReply,
+          () => Array.from(new Set([...contactIds, ...knownJids]))
+        );
+        note('connected ' + VERSION);
       }
       if (connection === 'close') {
         const code =
@@ -163,8 +181,7 @@ async function start() {
     sock.ev.on('groups.upsert', async (groups) => {
       for (const g of groups || []) {
         try {
-          const text = 'Salut la team, Kybra au rapport. Taguez-moi avec @ quand vous avez besoin de moi.';
-          await sock.sendMessage(g.id, { text });
+          await sock.sendMessage(g.id, { text: 'Salut 👋 Kybra au rapport. Ajoutez-moi admin et je gere le groupe. Tapez `/menu` pour mes commandes.' });
           groupIntro.push(g.id);
           note('group intro ' + g.id);
         } catch (e) { note('group intro failed ' + e.message); }
@@ -172,7 +189,6 @@ async function start() {
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
-      console.log('upsert', type, messages.length);
       if (type !== 'notify' && type !== 'append') return;
       for (const msg of messages) {
         if (type === 'append') {
@@ -191,10 +207,6 @@ async function start() {
   }
 }
 
-const lastReply = new Map();
-const msgCount = new Map();
-const groupCache = new Map();
-
 async function groupInfo(jid) {
   const hit = groupCache.get(jid);
   if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit;
@@ -204,7 +216,6 @@ async function groupInfo(jid) {
     groupCache.set(jid, info);
     return info;
   } catch (e) {
-    note('group metadata failed ' + e.message);
     return hit || { name: '', members: 0, at: Date.now() };
   }
 }
@@ -232,6 +243,7 @@ function extractText(msg) {
     (m.extendedTextMessage && m.extendedTextMessage.text) ||
     (m.imageMessage && m.imageMessage.caption) ||
     (m.videoMessage && m.videoMessage.caption) ||
+    (m.documentMessage && m.documentMessage.caption) ||
     ''
   );
 }
@@ -246,7 +258,6 @@ function humanDelay(text, reply) {
   else if (n > 25) base = 2200;
   return base + Math.floor(Math.random() * 700);
 }
-function note(m) { recent.push(new Date().toISOString() + ' ' + m); if (recent.length > 25) recent.shift(); }
 
 async function reactTo(jid, key, emoji) {
   try {
@@ -256,9 +267,41 @@ async function reactTo(jid, key, emoji) {
   }
 }
 
+function isCalled(msg, text, meNum, meLid) {
+  const m = msg.message || {};
+  const ext = m.extendedTextMessage || m.imageMessage || m.videoMessage || m.documentMessage || {};
+  const mentioned = (ext.contextInfo && ext.contextInfo.mentionedJid) || [];
+  const tagged = mentioned.some((j) => {
+    const id = idOf(j);
+    return id === meNum || (meLid && id === meLid);
+  });
+  if (tagged) return true;
+  if (/\bkybra\b/i.test(text)) return true;
+  const q = ext.contextInfo;
+  if (q && q.participant) {
+    const aid = idOf(q.participant);
+    if (aid === meNum || (meLid && aid === meLid)) return true;
+  }
+  return false;
+}
+
+async function maybeAnnounce(jid) {
+  if (announced.get(jid) === VERSION) return;
+  const key = 'ann:' + idOf(jid);
+  let seen = announced.get(jid);
+  if (seen === undefined) {
+    seen = await getKV(key).catch(() => null);
+    if (seen === VERSION) { announced.set(jid, VERSION); return; }
+  }
+  announced.set(jid, VERSION);
+  await setKV(key, VERSION).catch(() => {});
+  await sleep(1200);
+  await sendAnnouncement(sock, jid).catch((e) => note('announce failed ' + e.message));
+  note('announced ' + VERSION + ' to ' + jid);
+}
+
 async function handleMessage(msg) {
   const jid = msg.key.remoteJid || '';
-  console.log('incoming', jid, 'fromMe=' + msg.key.fromMe, 'type=' + Object.keys(msg.message || {}).join(','));
   if (!jid) return;
   if (jid.endsWith('@newsletter')) return;
 
@@ -268,7 +311,6 @@ async function handleMessage(msg) {
       const list = statuses.get(who) || [];
       list.unshift({ id: msg.key.id, ts: Date.now() });
       statuses.set(who, list.slice(0, 10));
-
     }
     return;
   }
@@ -276,44 +318,55 @@ async function handleMessage(msg) {
   if (msg.key.fromMe) return;
 
   const isGroup = jid.endsWith('@g.us');
-  const quoted = extractQuoted(msg);
-  const meNum = String((sock.user && sock.user.id) || '').split('@')[0].split(':')[0];
-  const meLid = String((sock.user && sock.user.lid) || '').split('@')[0].split(':')[0];
-  const text = extractText(msg).trim();
-  if (!text) return;
+  const u = (sock && sock.user) || {};
+  const meNum = idOf(u.id);
+  const meLid = idOf(u.lid);
   const sender = msg.key.participant || jid;
+  const senderPn = msg.key.senderPn || msg.key.participantPn || (isGroup ? '' : jid);
   const pushName = msg.pushName || '';
+  let text = extractText(msg).trim();
+
+  // stickers entrants : on les garde et on repond avec un sticker
+  if ((msg.message || {}).stickerMessage) {
+    await saveIncomingSticker(sock, msg).catch(() => null);
+    const calledSticker = isGroup ? isCalled(msg, text, meNum, meLid) || /^\//.test(text) : true;
+    if (calledSticker) await replyWithSticker(sock, jid, null).catch(() => false);
+    if (!text) return;
+  }
+
+  if (!text) return;
 
   if (isGroup) {
     try {
-      const moderated = await moderateGroup({ sock, msg, jid, text, sender, pushName });
+      const moderated = await moderateGroup({ sock, msg, jid, text, sender, senderPn, pushName });
       if (moderated) return;
     } catch (e) { note('moderation failed ' + e.message); }
   }
 
-  if (isGroup) {
-    const ext =
-      (msg.message || {}).extendedTextMessage ||
-      (msg.message || {}).imageMessage ||
-      (msg.message || {}).videoMessage ||
-      {};
-    const mentioned = (ext.contextInfo && ext.contextInfo.mentionedJid) || [];
-    const called = mentioned.some((j) => {
-      const id = String(j).split('@')[0].split(':')[0];
-      return id === meNum || (meLid && id === meLid);
-    }) || /\bkybra\b/i.test(text);
-    const quotedMe = quoted && quoted.author && (quoted.author === meNum || (meLid && quoted.author === meLid));
-    if (!called && !quotedMe) {
-      if (Math.random() < 0.03) await reactTo(jid, msg.key, pick(EMOJIS));
+  const isCmd = /^\//.test(text) || text.trim() === '/';
+  const called = isGroup ? isCalled(msg, text, meNum, meLid) : true;
+  if (isGroup && !called && !isCmd && !hasPending(jid)) {
+    if (Math.random() < 0.03) await reactTo(jid, msg.key, pick(EMOJIS));
+    return;
+  }
+
+  if (!isGroup) knownJids.add(jid);
+
+  // confirmation d un sondage / evenement en attente
+  if (hasPending(jid)) {
+    const done = await confirmPending(sock, jid, text).catch(() => false);
+    if (done) {
+      await pushHistory(jid, 'user', text).catch(() => {});
       return;
     }
-  } else {
-    knownJids.add(jid);
   }
 
   try {
-    const handled = await handleCommand({ sock, msg, jid, isGroup, text, sender, pushName });
-    if (handled) return;
+    const handled = await handleCommand({ sock, msg, jid, isGroup, text, sender, senderPn, pushName });
+    if (handled) {
+      if (!isGroup) await pushHistory(jid, 'user', text).catch(() => {});
+      return;
+    }
   } catch (e) { note('command failed ' + e.message); }
 
   const now = Date.now();
@@ -323,58 +376,49 @@ async function handleMessage(msg) {
   try {
     try { await sock.readMessages([msg.key]); } catch (e) { note('read receipt failed ' + e.message); }
 
-    if (/statut|status/i.test(text)) {
-      const mine = statuses.get(jid) || [];
-      if (mine.length) {
-        for (const st of mine.slice(0, 3)) {
-          try {
-            await sock.sendMessage('status@broadcast', { react: { text: pick(EMOJIS), key: { remoteJid: 'status@broadcast', id: st.id, participant: jid } } }, { statusJidList: [jid] });
-          } catch (e) { note('status react failed ' + e.message); }
-        }
-        note('status reacted for ' + jid);
-      }
-    }
-
     await sock.sendPresenceUpdate('composing', jid);
     const history = await getHistory(jid, 16);
-    console.log('ai call', jid, text.slice(0, 40));
     const facts = await getProfile(jid);
     const ginfo = isGroup ? await groupInfo(jid) : { name: '', members: 0 };
     const meta = {
-      userName: msg.pushName || '',
+      userName: pushName,
       isGroup,
       groupName: ginfo.name,
       members: ginfo.members,
-      quoted,
+      quoted: extractQuoted(msg),
       facts,
       now: new Date().toLocaleString('fr-FR', { timeZone: 'America/Port-au-Prince', dateStyle: 'full', timeStyle: 'short' }),
       admin: isGroup ? await botAdmin(sock, jid) : false,
       modOff: isGroup ? moderationOff(jid) : false,
+      version: VERSION,
     };
     let reply = await aiReply(history, text, meta);
     if (!reply) {
-      recent.push(new Date().toISOString() + ' ai null for ' + jid);
-      if (recent.length > 15) recent.shift();
+      note('ai null for ' + jid);
       return;
     }
     const tokens = {
-      card: /\[\[CARD\]\]/i.test(reply),
       menu: /\[\[MENU\]\]/i.test(reply),
       channel: /\[\[CHANNEL\]\]/i.test(reply),
     };
     reply = String(reply).replace(/\[\[(CARD|MENU|CHANNEL)\]\]/gi, '').replace(/\n{2,}/g, '\n').trim();
     const wait = humanDelay(text, reply);
-    await new Promise((r) => setTimeout(r, wait));
+    await sleep(wait);
+    if (reply && !isGroup && Math.random() < 0.06 && !/whatsapp\.com\/channel/.test(reply)) {
+      reply = reply + '\n\nau fait, j ai une chaine whatsapp si ca te dit : https://whatsapp.com/channel/0029VbEqmgRKmCPPk7HNz332';
+    }
     if (reply) await sock.sendMessage(jid, { text: reply }, isGroup ? { quoted: msg } : undefined);
-    if (tokens.card) await sendOwnerCard(sock, jid, isGroup ? msg : null).catch((e) => note('card failed ' + e.message));
-    if (tokens.menu) await sendMenu(sock, jid, isGroup ? msg : null).catch((e) => note('menu failed ' + e.message));
-    if (tokens.channel) await sendChannel(sock, jid, isGroup ? msg : null).catch((e) => note('channel failed ' + e.message));
-    if (!reply && !tokens.card && !tokens.menu && !tokens.channel) return;
+    if (tokens.menu) await handleCommand({ sock, msg, jid, isGroup, text: '/menu', sender, senderPn, pushName }).catch(() => {});
+    if (tokens.channel) await sock.sendMessage(jid, {
+      text: '📣 Ma chaine : https://whatsapp.com/channel/0029VbEqmgRKmCPPk7HNz332',
+    }, isGroup ? { quoted: msg } : undefined).catch(() => {});
     if (!isGroup && Math.random() < 0.15) await reactTo(jid, msg.key, pick(EMOJIS));
-    console.log('replied', jid, reply.length);
-    recent.push(new Date().toISOString() + ' replied ' + jid + ' ' + reply.length);
-    await pushHistory(jid, 'user', text);
-    if (reply) await pushHistory(jid, 'assistant', reply);
+    note('replied ' + jid + ' ' + reply.length);
+    await pushHistory(jid, 'user', text).catch(() => {});
+    if (reply) await pushHistory(jid, 'assistant', reply).catch(() => {});
+
+    if (!isGroup) await maybeAnnounce(jid).catch(() => {});
+
     const seen = (msgCount.get(jid) || 0) + 1;
     msgCount.set(jid, seen);
     if (seen % 4 === 0) {
@@ -383,73 +427,82 @@ async function handleMessage(msg) {
         if (fresh && fresh.length) {
           const merged = Array.from(new Set((facts || []).concat(fresh))).slice(-25);
           await saveProfile(jid, merged);
-          note('memory saved ' + jid + ' +' + fresh.length);
         }
       } catch (e) { note('memory failed ' + e.message); }
     }
   } catch (e) {
-    recent.push(new Date().toISOString() + ' reply failed ' + e.message);
-    if (recent.length > 15) recent.shift();
+    note('reply failed ' + e.message);
     console.error('reply failed', e.message);
   }
 }
 
-async function dailyStatus() {
-  try {
-    if (!sock || !sock.user) return;
-    const now = new Date();
-    const today = now.toISOString().slice(0, 10);
-    if (lastStatusPosted === today) return;
-    if (now.getTime() - lastStatusTry < 30 * 60 * 1000) return;
-    lastStatusTry = now.getTime();
-    const targets = Array.from(contactIds).concat(Array.from(knownJids)).slice(0, 300);
-    if (!targets.length) { note('status skipped: no contacts yet'); return; }
-    let text = null;
-    let imageUrl = null;
-    try {
-      const page = 1 + Math.floor(Math.random() * 60);
-      const r = await fetch('https://api.artic.edu/api/v1/artworks/search?q=painting&fields=title,artist_display,image_id&limit=1&page=' + page);
-      if (r.ok) {
-        const j = await r.json();
-        const d = j.data && j.data[0];
-        if (d && d.image_id) {
-          imageUrl = 'https://www.artic.edu/iiif/2/' + d.image_id + '/full/843,/0/default.jpg';
-          text = (d.title || 'Oeuvre du jour') + ' - ' + String(d.artist_display || '').split('\n')[0] + ' ';
-        }
-      }
-    } catch (e) { note('art fetch failed ' + e.message); }
-    if (!text) {
-      text = await aiReply([], 'Donne une seule citation courte et inspirante, sans guillemets, avec son auteur sur la meme ligne.');
-      if (text) text = text.slice(0, 300);
-    }
-    if (!text) { note('status skipped: no content'); return; }
-    if (imageUrl) {
-      await sock.sendMessage('status@broadcast', { image: { url: imageUrl }, caption: text }, { statusJidList: targets });
-    } else {
-      await sock.sendMessage('status@broadcast', { text }, { statusJidList: targets });
-    }
-    lastStatusPosted = today;
-    note('status posted ' + today);
-  } catch (e) {
-    note('status failed ' + e.message);
-  }
+// ---------- API web (site / admin) ----------
+const app = express();
+app.use(express.json({ limit: '200kb' }));
+
+app.get('/', (req, res) => res.json({ service: 'kybra-baileys', ok: true, version: VERSION }));
+
+function secretOk(req) {
+  if (!PAIR_SECRET) return false;
+  return req.get('x-kybra-secret') === PAIR_SECRET || req.query.secret === PAIR_SECRET;
 }
 
-const app = express();
-
-app.get('/', (req, res) => res.json({ service: 'kybra-baileys', ok: true }));
+app.post('/api/admin', async (req, res) => {
+  if (!secretOk(req)) return res.status(401).json({ error: 'unauthorized' });
+  if (!sock || !sock.user) return res.status(503).json({ error: 'bot hors ligne' });
+  const body = req.body || {};
+  const action = String(body.action || '').trim();
+  try {
+    if (action === 'ping') return res.json({ ok: true, version: VERSION, user: sock.user.id });
+    if (action === 'groups') {
+      const all = await sock.groupFetchAllParticipating();
+      const list = Object.values(all || {}).map((g) => ({ id: g.id, name: g.subject, members: (g.participants || []).length }));
+      return res.json({ ok: true, groups: list });
+    }
+    if (action === 'config') {
+      const out = await applyGroupConfig(body.group, body.patch || body.config || {});
+      return res.json(out);
+    }
+    if (action === 'send') {
+      const jid = await resolveGroup(sock, body.group);
+      if (!jid) return res.status(404).json({ error: 'groupe introuvable' });
+      await sock.sendMessage(jid, { text: String(body.text || '').slice(0, 3000) });
+      return res.json({ ok: true, jid });
+    }
+    if (action === 'kick') {
+      const jid = await resolveGroup(sock, body.group);
+      if (!jid) return res.status(404).json({ error: 'groupe introuvable' });
+      const num = String(body.number || '').replace(/\D/g, '');
+      if (!num) return res.status(400).json({ error: 'numero manquant' });
+      await sock.groupParticipantsUpdate(jid, [num + '@s.whatsapp.net'], 'remove');
+      return res.json({ ok: true, jid, number: num });
+    }
+    if (action === 'mute' || action === 'unmute') {
+      const jid = await resolveGroup(sock, body.group);
+      if (!jid) return res.status(404).json({ error: 'groupe introuvable' });
+      await sock.groupSettingUpdate(jid, action === 'mute' ? 'announcement' : 'not_announcement');
+      return res.json({ ok: true, jid });
+    }
+    if (action === 'status') {
+      const out = await publishStatus(body.kind);
+      return res.json(out);
+    }
+    return res.status(400).json({ error: 'action inconnue' });
+  } catch (e) {
+    return res.status(500).json({ error: e.message });
+  }
+});
 
 app.get('/diag', (req, res) => {
   if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) return res.status(401).json({ error: 'unauthorized' });
   res.json({
     connected: Boolean(sock && sock.user),
+    version: VERSION,
     userId: sock && sock.user ? sock.user.id : null,
     aiErrors,
     aiState,
-    owner: 'configured',
     contacts: contactIds.size,
     groupIntro: groupIntro.length,
-    lastStatusPosted,
     features: featureStats,
     recent,
     uptime: Math.round(process.uptime()),
@@ -457,28 +510,14 @@ app.get('/diag', (req, res) => {
 });
 
 app.get('/dbcheck', async (req, res) => {
+  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) return res.status(401).json({ error: 'unauthorized' });
   const raw = String(process.env.SUPABASE_URL || '').trim();
   const key = process.env.SUPABASE_SERVICE_KEY || '';
   const base = raw.replace(/\/(rest|auth)\/v1\/?$/i, '').replace(/\/+$/, '');
-  const out = {
-    rawLength: raw.length,
-    trailingSlash: /\/$/.test(raw),
-    hasRestV1: /\/rest\/v1/i.test(raw),
-    keySet: Boolean(key),
-    keyKind: key.startsWith('sb_secret') ? 'secret-new' : key.startsWith('eyJ') ? 'legacy-jwt' : key ? 'other' : 'none',
-    base: base,
-  };
+  const out = { rawLength: raw.length, keySet: Boolean(key), base };
   const h = { apikey: key, Authorization: 'Bearer ' + key };
   if (base && key) {
-    try {
-      const root = await fetch(base + '/rest/v1/', { headers: h });
-      out.openapi = root.status;
-      if (root.ok) {
-        const j = await root.json();
-        out.tables = Object.keys(j.paths || {}).slice(0, 12);
-      }
-    } catch (e) { out.openapi = 'error:' + e.message; }
-    for (const t of ['wa_auth', 'wa_profiles']) {
+    for (const t of ['wa_auth', 'wa_profiles', 'wa_memory']) {
       try {
         const r = await fetch(base + '/rest/v1/' + t + '?select=*&limit=1', { headers: h });
         out[t] = r.status;
@@ -488,10 +527,12 @@ app.get('/dbcheck', async (req, res) => {
   }
   res.json(out);
 });
+
 app.get('/health', (req, res) => {
   res.json({
     ok: true,
     connected: Boolean(sock && sock.user),
+    version: VERSION,
     pairingPending: Boolean(lastQr),
     uptime: Math.round(process.uptime()),
     registered: Boolean(sock && sock.authState && sock.authState.creds && sock.authState.creds.registered),
@@ -500,29 +541,21 @@ app.get('/health', (req, res) => {
 });
 
 app.get('/pair', async (req, res) => {
-  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) {
-    return res.status(401).json({ error: 'unauthorized' });
-  }
+  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) return res.status(401).json({ error: 'unauthorized' });
   if (!sock) return res.status(503).json({ error: 'socket not ready, retry in 10s' });
   if (sock.authState && sock.authState.creds && sock.authState.creds.registered) {
     return res.json({ registered: true, connected: Boolean(sock.user) });
   }
   if (!PHONE) return res.status(400).json({ error: 'WA_PHONE missing' });
-  if (!pairingCode && !lastQr) {
-    return res.status(503).json({ error: 'socket not ready for pairing, retry in 10s' });
-  }
+  if (!pairingCode && !lastQr) return res.status(503).json({ error: 'socket not ready for pairing, retry in 10s' });
   try {
-    if (!pairingCode) {
-      pairingCode = await sock.requestPairingCode(PHONE);
-    }
+    if (!pairingCode) pairingCode = await sock.requestPairingCode(PHONE);
     const formatted = String(pairingCode).match(/.{1,4}/g).join('-');
     res.json({ code: formatted, phone: PHONE, ready: Boolean(lastQr) });
   } catch (e) {
-    console.error('pairing failed', e.message);
     res.status(500).json({ error: e.message });
   }
 });
-
 
 const QR_PAGE = (secret) => `<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -551,7 +584,6 @@ async function qrPng(req, res) {
     const buf = await QRCode.toBuffer(lastQr, { type: 'png', width: 552, margin: 1 });
     res.type('png').set('Cache-Control', 'no-store').send(buf);
   } catch (e) {
-    console.error('qr render failed', e.message);
     res.status(500).end();
   }
 }
@@ -561,7 +593,7 @@ app.get('/qr.png', qrPng);
 app.get('/qrjson', (req, res) => {
   if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) return res.status(401).json({ error: 'unauthorized' });
   const registered = Boolean(sock && sock.authState && sock.authState.creds && sock.authState.creds.registered);
-  res.json({ qr: lastQr, registered, connected: Boolean(sock && sock.user) });
+  res.json({ qr: lastQr, registered, connected: Boolean(sock.user) });
 });
 
 app.get('/qr', (req, res) => {
@@ -570,24 +602,20 @@ app.get('/qr', (req, res) => {
 });
 
 app.get('/code', (req, res) => {
-  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) {
-    return res.status(401).json({ error: 'unauthorized' });
-  }
+  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) return res.status(401).json({ error: 'unauthorized' });
   if (!pairingCode) return res.status(404).json({ error: 'no code yet' });
   res.json({ code: String(pairingCode).match(/.{1,4}/g).join('-'), phone: PHONE });
 });
 
 app.get('/reset', async (req, res) => {
-  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) {
-    return res.status(401).json({ error: 'unauthorized' });
-  }
+  if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) return res.status(401).json({ error: 'unauthorized' });
   pairingCode = null;
   lastQr = null;
   await clearSession();
   res.json({ ok: true, cleared: true });
 });
 
-app.listen(PORT, () => console.log('listening on', PORT));
+app.listen(PORT, () => console.log('listening on', PORT, 'version', VERSION));
 
 start().catch((e) => {
   console.error('start failed', e);
