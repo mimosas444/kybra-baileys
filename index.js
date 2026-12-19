@@ -41,10 +41,10 @@ let heartbeatTimer = null;
 const APOLOGY_MIN_MS = 2 * 60 * 1000;
 const CATCHUP_MAX_MS = 72 * 3600 * 1000;
 const APOLOGY_LINES = [
-  'Désolé pour le petit contretemps 🙏',
-  'Pardon pour le petit retard 🙏',
-  'Oups, désolé pour le contretemps 🙏',
-  'Désolé, j ai mis un peu de temps à répondre 🙏',
+  'Désolé pour le petit contretemps{name} 🙏',
+  'Pardon pour le petit retard{name} 🙏',
+  'Oups, désolé pour le contretemps{name} 🙏',
+  'Désolé, j ai mis un peu de temps à répondre{name} 🙏',
 ];
 
 const recent = [];
@@ -450,7 +450,8 @@ async function handleMessage(msg, opts) {
       const lastA = lastApologyAt.get(jid) || 0;
       if (Date.now() - lastA > 10 * 60 * 1000) {
         lastApologyAt.set(jid, Date.now());
-        reply = pick(APOLOGY_LINES) + ' ' + reply;
+        const who = String(pushName || '').trim().split(/\s+/)[0].replace(/[^\p{L}\p{N}'-]/gu, '');
+        reply = pick(APOLOGY_LINES).replace('{name}', who ? ' ' + who : '') + ' ' + reply;
         note('late reply ' + jid + ' ' + Math.round(delayMs / 60000) + 'min');
       }
     }
