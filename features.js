@@ -60,10 +60,19 @@ export async function sendOwnerCard(sock, jid, quoted) {
   await new Promise((r) => setTimeout(r, 700));
   await sock.sendMessage(
     jid,
-    { text: '🌐 *WebNote.*\nhttps://webnote-gold.vercel.app/u/kenny' },
+    { text: OWNER_CARD_TEXT },
     quoted ? { quoted } : undefined
   );
 }
+
+const OWNER_CARD_TEXT = [
+  '🌐 *WebNote.*',
+  '_Messages anonymes_',
+  'https://webnote-gold.vercel.app',
+  '',
+  '👤 Mon créateur : Kenny',
+  'https://webnote-gold.vercel.app/u/kenny',
+].join('\n');
 
 export async function sendMenu(sock, jid, quoted) {
   await sock.sendMessage(jid, { text: MENU_TEXT }, quoted ? { quoted } : undefined);
@@ -947,7 +956,8 @@ export async function handleCommand(ctx) {
   }
 
   // contact : uniquement sur demande explicite
-  if (/^\/(contact|fiche)\s+(kenny|createur|créateur)$/i.test(t) || /(donne[- ]moi|envoie[- ]moi|je veux|comment).{0,20}(contact|fiche|numero|numéro).{0,20}(kenny|createur|créateur)/i.test(t)) {
+  const creatorAsk = /(createur|kreyat|fondateur|qui t'?a (cree|fait|programme|developpe|construit|concu))/i.test(s) || /(ton|le) (boss|patron|dev|developpeur)/i.test(s);
+  if (creatorAsk || /^\/(contact|fiche)\s+(kenny|createur|créateur)$/i.test(t) || /(donne[- ]moi|envoie[- ]moi|je veux|comment).{0,20}(contact|fiche|numero|numéro).{0,20}(kenny|createur|créateur)/i.test(t)) {
     await sock.sendMessage(jid, { text: 'Voila sa fiche 👇' }, q);
     await sendOwnerCard(sock, jid, msg);
     return true;
