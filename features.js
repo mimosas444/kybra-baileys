@@ -608,9 +608,10 @@ async function sendEvent(sock, jid, ev) {
   }
 }
 
-export async function confirmPending(sock, jid, text) {
+export async function confirmPending(sock, jid, text, author) {
   const p = pending.get(jid);
   if (!p) return false;
+  if (p.author && author && idOf(p.author) !== idOf(author)) return false;
   if (Date.now() - p.at > 15 * 60 * 1000) { pending.delete(jid); return false; }
   const s = norm(text).trim();
   if (/^(annule|annuler|non|stop|laisse|pas maintenant|cancel)\b/.test(s)) {
@@ -801,6 +802,8 @@ export async function handleCommand(ctx) {
       await sock.sendMessage(jid, { text: 'Format : `/sondage Ta question | Choix 1 | Choix 2`' }, q);
     } else {
       await proposePoll(sock, jid, bits[0], bits.slice(1), msg);
+      const pp = pending.get(jid);
+      if (pp) pp.author = senderPn || sender;
     }
     return true;
   }
@@ -815,13 +818,16 @@ export async function handleCommand(ctx) {
     if (!name || !when) {
       await sock.sendMessage(jid, { text: 'Format : `/event Nom | 24/12 20h | Lieu | Description`' }, q);
     } else {
-      await proposeEvent(sock, jid, {
+      const pe = {
         name: name.slice(0, 120),
         start: when.at,
         end: new Date(when.at.getTime() + 2 * 3600 * 1000),
         location: (bits[2] || '').slice(0, 120),
         description: (bits[3] || '').slice(0, 300),
-      }, msg);
+      };
+      await proposeEvent(sock, jid, pe, msg);
+      const pp2 = pending.get(jid);
+      if (pp2) pp2.author = senderPn || sender;
     }
     return true;
   }
