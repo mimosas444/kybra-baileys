@@ -60,7 +60,7 @@ export async function sendOwnerCard(sock, jid, quoted) {
   await new Promise((r) => setTimeout(r, 700));
   await sock.sendMessage(
     jid,
-    { text: '🔗 https://webnote-gold.vercel.app/u/kenny' },
+    { text: '🌐 *WebNote.*\nhttps://webnote-gold.vercel.app/u/kenny' },
     quoted ? { quoted } : undefined
   );
 }
