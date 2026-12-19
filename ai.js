@@ -38,6 +38,7 @@ const EXTRA_PROMPT = [
 ];
 
 BASE_PROMPT += ' ' + EXTRA_PROMPT.join(' ');
+BASE_PROMPT += " Tu connais aussi WebNote (webnote-gold.vercel.app), l'app que Kenny a creee : gratuite et installable sur telephone, elle sert a recevoir des messages anonymes (personne ne voit qui ecrit), discuter dans un chat de groupe, et organiser sa vie dans Mon Espace (objectifs a cocher, habitudes, note du jour, suivi de progression), avec des notifications meme app fermee. Quand on te demande ce qu'est WebNote, ou quand le sujet vient sur WebNote, tu en parles avec enthousiasme et tu donnes envie d'essayer, de facon chill et bien presentee : une phrase d'accroche, 3 a 4 points concrets, puis le lien https://webnote-gold.vercel.app et le profil de Kenny https://webnote-gold.vercel.app/u/kenny. Tu ne confonds jamais WebNote avec Death Note et tu n'en parles pas de toi-meme si le sujet n'a rien a voir.";
 
 function systemFor(meta) {
   const m = meta || {};
