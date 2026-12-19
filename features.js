@@ -20,6 +20,8 @@ const groupCache = new Map();
 const pending = new Map();
 const spamWatch = new Map();
 const rateWatch = new Map();
+const recentMsgs = new Map();
+const notAdminWarn = new Map();
 
 let getSock = () => null;
 let generate = async () => null;
@@ -28,6 +30,7 @@ let getTargets = () => [];
 export const stats = {
   reminders: 0, moderated: 0, kicked: 0, warned: 0, polls: 0, events: 0,
   statuses: 0, channel: 0, groups: 0, stickers: 0, commands: 0,
+  purged: 0, delFailed: 0, images: 0, lists: 0, welcomes: 0,
 };
 
 function note() {}
@@ -327,7 +330,7 @@ function isOwnerPn(pn) {
 function cfgFor(jid) {
   let c = groupCfg.get(jid);
   if (!c) {
-    c = { mod: true, antilink: false, antispam: true, maxWarnings: 2, rules: DEFAULT_RULES, welcome: '' };
+    c = { mod: true, antilink: false, antispam: true, maxWarnings: 2, rules: DEFAULT_RULES, welcome: '', goodbye: '' };
     groupCfg.set(jid, c);
   }
   return c;
@@ -444,9 +447,18 @@ export async function moderateGroup(ctx) {
   if (!jid || !jid.endsWith('@g.us')) return false;
   let md;
   try { md = await meta(sock, jid); } catch (e) { return false; }
-  if (!isBotAdmin(sock, md)) return false;
   const cfg = cfgFor(jid);
   if (!cfg.mod) return false;
+  if (!isBotAdmin(sock, md)) {
+    if (detectInsult(text)) {
+      const last = notAdminWarn.get(jid) || 0;
+      if (Date.now() - last > 6 * 3600 * 1000) {
+        notAdminWarn.set(jid, Date.now());
+        await sock.sendMessage(jid, { text: 'Je vois du langage inapproprie, mais je ne suis pas admin ici. Nomme-moi admin et je nettoie tout seul.' }).catch(() => {});
+      }
+    }
+    return false;
+  }
 
   const who = senderPn || sender;
   if (isOwnerPn(who)) return false;
@@ -460,7 +472,7 @@ export async function moderateGroup(ctx) {
   if (!reason) return false;
 
   const removed = await deleteMsg(sock, jid, msg);
-  if (!removed) return false;
+  if (!removed) { stats.delFailed++; return false; }
   stats.moderated++;
   await sanction(sock, jid, who, reason);
   return true;
@@ -546,13 +558,18 @@ export function hasPending(jid) {
   return true;
 }
 
-export async function proposePoll(sock, jid, question, options, quoted) {
+export async function proposePoll(sock, jid, question, options, quoted, direct) {
   const opts = options.map((o) => String(o).trim()).filter(Boolean).slice(0, 12);
   if (!question || opts.length < 2) {
     await sock.sendMessage(jid, { text: 'Format : `/sondage Ta question | Choix 1 | Choix 2`' }, quoted ? { quoted } : undefined);
     return false;
   }
   setPending(jid, 'poll', { question: String(question).slice(0, 200), options: opts });
+  if (direct) {
+    await sendPollNative(sock, jid, question, opts);
+    pending.delete(jid);
+    return true;
+  }
   const preview = [
     '*📊 Apercu du sondage*',
     '',
@@ -565,12 +582,20 @@ export async function proposePoll(sock, jid, question, options, quoted) {
   return true;
 }
 
-export async function proposeEvent(sock, jid, ev, quoted) {
+export async function proposeEvent(sock, jid, ev, quoted, direct) {
   if (!ev || !ev.name || !ev.start) {
     await sock.sendMessage(jid, { text: 'Format : `/event Nom | 24/12 20h | Lieu | Description`' }, quoted ? { quoted } : undefined);
     return false;
   }
   setPending(jid, 'event', ev);
+  if (direct) {
+    const okD = await sendEvent(sock, jid, ev);
+    if (!okD) {
+      await sock.sendMessage(jid, { text: '*🗓️ ' + ev.name + '*\n🕒 ' + fmtFull(ev.start) + (ev.location ? '\n📍 ' + ev.location : '') });
+    }
+    pending.delete(jid);
+    return true;
+  }
   const lines = [
     '*🗓️ Apercu de l evenement*',
     '',
@@ -622,8 +647,7 @@ export async function confirmPending(sock, jid, text, author) {
   if (!/^(ok+|okay|oui|yep|vas[- ]?y|go|c'?est bon|envoie|publie|valide|d'?accord|parfait|👍)\b/.test(s)) return false;
   pending.delete(jid);
   if (p.kind === 'poll') {
-    await sock.sendMessage(jid, { poll: { name: p.data.question, values: p.data.options, selectableCount: 1 } });
-    stats.polls++;
+    await sendPollNative(sock, jid, p.data.question, p.data.options);
     return true;
   }
   if (p.kind === 'event') {
@@ -729,6 +753,159 @@ export async function publishStatus(kind) {
   return { ok: true, kind: 'humain' };
 }
 
+// ---------- historique, purge, sondages natifs, listes, images, accueil ----------
+export function rememberMessage(jid, msg, text, sender) {
+  if (!jid || !text || !msg || !msg.key) return;
+  const list = recentMsgs.get(jid) || [];
+  list.push({ key: msg.key, text: String(text).slice(0, 800), sender, ts: Date.now() });
+  if (list.length > 400) list.splice(0, list.length - 400);
+  recentMsgs.set(jid, list);
+}
+
+export function recentCount(jid) {
+  return (recentMsgs.get(jid) || []).length;
+}
+
+export async function purgeMessages(sock, jid, keyword, limit) {
+  const list = (recentMsgs.get(jid) || []).slice(-(limit || 300));
+  const k = keyword ? norm(keyword) : '';
+  const targets = list.filter((x) => !k || norm(x.text).includes(k));
+  let n = 0;
+  let fail = 0;
+  for (const t of targets) {
+    try {
+      await sock.sendMessage(jid, { delete: t.key });
+      n++;
+      stats.purged++;
+    } catch (e) {
+      fail++;
+      stats.delFailed++;
+    }
+    await sleep(150);
+  }
+  recentMsgs.set(jid, (recentMsgs.get(jid) || []).filter((x) => !targets.includes(x)));
+  return { n, fail, total: targets.length, keyword: keyword || '' };
+}
+
+async function protoGen() {
+  try {
+    const mod = await import('baileys');
+    return mod.generateWAMessageFromContent || (mod.default && mod.default.generateWAMessageFromContent) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function sendPollNative(sock, jid, question, options) {
+  const gen = await protoGen();
+  if (gen) {
+    try {
+      const msg = gen(jid, {
+        pollCreationMessage: {
+          name: String(question).slice(0, 200),
+          options: options.slice(0, 12).map((o) => ({ optionName: String(o).slice(0, 90) })),
+          selectableOptionsCount: 1,
+        },
+      }, { userJid: sock.user && sock.user.id });
+      await sock.relayMessage(jid, msg.message, { messageId: msg.key.id });
+      stats.polls++;
+      return true;
+    } catch (e) {}
+  }
+  try {
+    await sock.sendMessage(jid, { poll: { name: String(question).slice(0, 200), values: options.slice(0, 12), selectableCount: 1 } });
+    stats.polls++;
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function sendListNative(sock, jid, title, items, quoted) {
+  const gen = await protoGen();
+  const rows = items.slice(0, 10).map((it, i) => ({ title: String(it).slice(0, 24), rowId: 'r' + i, description: '' }));
+  if (gen) {
+    try {
+      const msg = gen(jid, {
+        listMessage: {
+          title: String(title).slice(0, 60),
+          description: 'Choisis une option',
+          buttonText: 'Voir les choix',
+          footerText: 'Kybra',
+          listType: 1,
+          sections: [{ title: String(title).slice(0, 24), rows }],
+        },
+      }, { userJid: sock.user && sock.user.id });
+      await sock.relayMessage(jid, msg.message, { messageId: msg.key.id });
+      stats.lists++;
+      return true;
+    } catch (e) {}
+  }
+  await sock.sendMessage(jid, { text: '*' + title + '*\n' + items.map((x, i) => (i + 1) + '. ' + x).join('\n') }, quoted ? { quoted } : undefined);
+  return false;
+}
+
+export async function generateAndSendImage(sock, jid, prompt, quoted) {
+  const p = String(prompt || '').trim().slice(0, 400);
+  if (!p) return false;
+  const url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(p) + '?width=1024&height=1024&nologo=true&seed=' + Math.floor(Math.random() * 1000000);
+  try {
+    const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Kybra/1.3)' } });
+    if (!r.ok) return false;
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (!buf || buf.length < 1000) return false;
+    await sock.sendMessage(jid, { image: buf, caption: '🎨 ' + p.slice(0, 200) }, quoted ? { quoted } : undefined);
+    stats.images++;
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+export async function onParticipantsUpdate(sock, upd) {
+  const jid = upd && upd.id;
+  const action = upd && upd.action;
+  const parts = (upd && upd.participants) || [];
+  if (!jid || !jid.endsWith('@g.us')) return;
+  const cfg = cfgFor(jid);
+  for (const who of parts) {
+    const tag = '@' + idOf(who);
+    if (action === 'add' && cfg.welcome) {
+      const text = cfg.welcome.includes('{user}') ? cfg.welcome.replace(/\{user\}/g, tag) : tag + ' ' + cfg.welcome;
+      await sock.sendMessage(jid, { text }).catch(() => {});
+      stats.welcomes++;
+    }
+    if (action === 'remove' && cfg.goodbye) {
+      const text = cfg.goodbye.includes('{user}') ? cfg.goodbye.replace(/\{user\}/g, tag) : tag + ' ' + cfg.goodbye;
+      await sock.sendMessage(jid, { text }).catch(() => {});
+    }
+  }
+}
+
+export async function adminStatusMap(sock) {
+  const out = {};
+  try {
+    const all = await sock.groupFetchAllParticipating();
+    for (const g of Object.values(all || {})) {
+      out[g.subject || g.id] = isBotAdmin(sock, g) ? 'admin' : 'pas_admin';
+    }
+  } catch (e) {
+    out.error = e.message;
+  }
+  return out;
+}
+
+function purgeKeyword(text) {
+  const m = String(text).match(/(?:avec|contenant|qui (?:contiennent?|ont|a|dit|disent)|mot(?:-cle| cle)?)\s*[:\-]?\s*([\s\S]+)$/i);
+  if (!m) return '';
+  return m[1]
+    .replace(/[?.!]+$/, '')
+    .replace(/^(le|la|les|des|du|de|un|une)\s+/i, '')
+    .replace(/\b(dans|du|de ce|sur ce) (groupe|group|chat)\b.*$/i, '')
+    .trim()
+    .slice(0, 40);
+}
+
 // ---------- routeur ----------
 export function wantsMenu(text) {
   const s = norm(text).trim();
@@ -770,6 +947,53 @@ export async function handleCommand(ctx) {
     return true;
   }
 
+  // image generee
+  let im = t.match(/^\/(?:image|img|imagine|dessine|draw)\s+([\s\S]+)$/i);
+  if (im) {
+    await sock.sendMessage(jid, { text: '🎨 Je genere, environ 10 secondes...' }, q);
+    const okImg = await generateAndSendImage(sock, jid, im[1], msg);
+    if (!okImg) await sock.sendMessage(jid, { text: 'Generation impossible la, reessaie dans un instant.' }, q);
+    return true;
+  }
+
+  // liste cliquable
+  let lm = t.match(/^\/(?:liste|list)\s+([\s\S]+)$/i);
+  if (lm) {
+    const bitsL = lm[1].split('|').map((x) => x.trim()).filter(Boolean);
+    const titleL = bitsL.shift() || 'Liste';
+    const itemsL = bitsL.join(' | ').split(';').map((x) => x.trim()).filter(Boolean);
+    if (!itemsL.length) {
+      await sock.sendMessage(jid, { text: 'Format : /liste Titre | Choix A ; Choix B' }, q);
+    } else {
+      await sendListNative(sock, jid, titleL, itemsL, msg);
+    }
+    return true;
+  }
+
+  // purge par mot cle
+  let pg = t.match(/^\/(?:purge|nettoie|clean)\b\s*([\s\S]*)$/i);
+  if (pg) {
+    if (isGroup) {
+      const infoP = await requesterInfo(sock, jid, sender, senderPn);
+      if (!infoP.owner && !infoP.creator) { await deny(sock, jid, msg); return true; }
+    } else if (!isOwnerPn(senderPn || sender)) {
+      await deny(sock, jid, msg);
+      return true;
+    }
+    const arg = pg[1].trim();
+    const all = /^(tout|tous|all)$/i.test(arg);
+    const kw = all ? '' : arg;
+    if (!kw && !all) {
+      await sock.sendMessage(jid, { text: 'Precise un mot : /purge insulte, ou /purge tout.' }, q);
+      return true;
+    }
+    const resP = await purgeMessages(sock, jid, kw, 300);
+    await sock.sendMessage(jid, {
+      text: '🧹 ' + resP.n + ' message(s) supprime(s)' + (kw ? ' (mot : ' + kw + ')' : '') + (resP.fail ? ', ' + resP.fail + ' echec(s)' : '') + '.',
+    }, q);
+    return true;
+  }
+
   // rappels
   if (/^\/(rappels|reminders)$/.test(s.trim())) {
     const mine = myReminders(jid, senderPn || sender);
@@ -801,7 +1025,7 @@ export async function handleCommand(ctx) {
     if (bits.length < 3) {
       await sock.sendMessage(jid, { text: 'Format : `/sondage Ta question | Choix 1 | Choix 2`' }, q);
     } else {
-      await proposePoll(sock, jid, bits[0], bits.slice(1), msg);
+      await proposePoll(sock, jid, bits[0], bits.slice(1), msg, !isGroup);
       const pp = pending.get(jid);
       if (pp) pp.author = senderPn || sender;
     }
@@ -825,20 +1049,10 @@ export async function handleCommand(ctx) {
         location: (bits[2] || '').slice(0, 120),
         description: (bits[3] || '').slice(0, 300),
       };
-      await proposeEvent(sock, jid, pe, msg);
+      await proposeEvent(sock, jid, pe, msg, !isGroup);
       const pp2 = pending.get(jid);
       if (pp2) pp2.author = senderPn || sender;
     }
-    return true;
-  }
-
-  // statuts (proprietaire)
-  if (/^\/statut\b/.test(s)) {
-    if (!isOwnerPn(senderPn || sender)) { await deny(sock, jid, msg); return true; }
-    const kind = /art|tableau|oeuvre/.test(s) ? 'art' : /humain|pensee|pensée/.test(s) ? 'humain' : 'auto';
-    await sock.sendMessage(jid, { text: 'Je prepare le statut...' }, q);
-    const res = await publishStatus(kind).catch((e) => ({ ok: false, error: e.message }));
-    await sock.sendMessage(jid, { text: res.ok ? '✅ Statut publie (' + res.kind + ').' : 'Statut non publie : ' + res.error }, q);
     return true;
   }
 
@@ -899,6 +1113,45 @@ export async function handleCommand(ctx) {
   if (isGroup) {
     const info = await requesterInfo(sock, jid, sender, senderPn);
     const canAdmin = info.owner || info.creator;
+
+    if (canAdmin && !/^\//.test(t)) {
+      const low = norm(t);
+      const saysDelete = /(supprime|efface|nettoie|purge|enleve|retire|vire)/.test(low);
+      if (saysDelete && /(ce message|ce msg|le message|celui la|celui-ci)/.test(low)) {
+        const keyN = quotedKey(msg, jid);
+        if (keyN) {
+          try { await sock.sendMessage(jid, { delete: keyN }); } catch (e) {}
+          return true;
+        }
+      }
+      if (saysDelete && /(message|msg|truc|chose)/.test(low)) {
+        const kwN = purgeKeyword(t);
+        const allN = /(tout|tous|all)/.test(low);
+        if (!kwN && !allN) {
+          await sock.sendMessage(jid, { text: 'Quel mot exactement ? Exemple : supprime les messages avec insulte.' }, q);
+          return true;
+        }
+        const resN = await purgeMessages(sock, jid, kwN, 300);
+        await sock.sendMessage(jid, {
+          text: '🧹 ' + resN.n + ' message(s) supprime(s)' + (kwN ? ' (mot : ' + kwN + ')' : '') + (resN.fail ? ', ' + resN.fail + ' echec(s)' : '') + '.',
+        }, q);
+        return true;
+      }
+      if (/(ferme|bloque|silence|mute)/.test(low) && /(groupe|group)/.test(low)) {
+        try {
+          await sock.groupSettingUpdate(jid, 'announcement');
+          await sock.sendMessage(jid, { text: '🔇 Groupe ferme : seuls les admins ecrivent.' }, q);
+        } catch (e) { await sock.sendMessage(jid, { text: 'Fermeture impossible : ' + e.message }, q); }
+        return true;
+      }
+      if (/(ouvre|debloque|rouvre|unmute)/.test(low) && /(groupe|group)/.test(low)) {
+        try {
+          await sock.groupSettingUpdate(jid, 'not_announcement');
+          await sock.sendMessage(jid, { text: '🔊 Groupe rouvert.' }, q);
+        } catch (e) { await sock.sendMessage(jid, { text: 'Ouverture impossible : ' + e.message }, q); }
+        return true;
+      }
+    }
 
     if (/^\/regles$/.test(s.trim())) {
       const c = cfgFor(jid);
@@ -990,6 +1243,58 @@ export async function handleCommand(ctx) {
         if (out) await sock.sendMessage(jid, { text: out }, q);
         return true;
       }
+    }
+
+    if (/^\/tagall\b/.test(s)) {
+      if (!canAdmin) { await deny(sock, jid, msg); return true; }
+      const mdT = await meta(sock, jid, true);
+      const idsT = (mdT.participants || []).map((x) => x.id).filter(Boolean);
+      const msgT = t.replace(/^\/tagall\s*/i, '').trim() || '📣';
+      await sock.sendMessage(jid, { text: msgT + '\n\n' + idsT.map((x) => '@' + idOf(x)).join(' '), mentions: idsT });
+      return true;
+    }
+
+    if (/^\/resume\b/.test(s)) {
+      const lines = (recentMsgs.get(jid) || []).slice(-60).map((x) => idOf(x.sender) + ': ' + x.text).join('\n');
+      if (!lines) { await sock.sendMessage(jid, { text: 'Rien a resumer pour le moment.' }, q); return true; }
+      const sum = await generate([], 'Voici les derniers messages d un groupe WhatsApp. Resume en 5 points maximum, en francais, ton neutre et clair.\n\n' + lines.slice(-4000));
+      await sock.sendMessage(jid, { text: sum ? '🧠 *Resume*\n\n' + String(sum).slice(0, 1500) : 'Resume indisponible.' }, q);
+      return true;
+    }
+
+    if (/^\/infos\b/.test(s)) {
+      const mdI = await meta(sock, jid, true);
+      const adminsI = (mdI.participants || []).filter((x) => x.admin);
+      const cfgI = cfgFor(jid);
+      await sock.sendMessage(jid, {
+        text: '*📋 ' + (mdI.subject || 'Groupe') + '*\n' +
+          'Membres : ' + (mdI.participants || []).length + '\n' +
+          'Admins : ' + adminsI.length + '\n' +
+          'Je suis admin : ' + (isBotAdmin(sock, mdI) ? 'oui' : 'non') + '\n' +
+          'Moderation : ' + (cfgI.mod ? 'active' : 'coupee') + '\n' +
+          'Antilink : ' + (cfgI.antilink ? 'oui' : 'non') + '\n' +
+          'Antispam : ' + (cfgI.antispam ? 'oui' : 'non') + '\n' +
+          'Messages memorises : ' + (recentMsgs.get(jid) || []).length,
+      }, q);
+      return true;
+    }
+
+    let bm = t.match(/^\/(?:bienvenue|welcome)\s+([\s\S]+)$/i);
+    if (bm) {
+      if (!canAdmin) { await deny(sock, jid, msg); return true; }
+      const cB = Object.assign({}, cfgFor(jid), { welcome: bm[1].slice(0, 500) });
+      await saveCfg(jid, cB);
+      await sock.sendMessage(jid, { text: '✅ Message d accueil enregistre. Utilise {user} pour la mention.' }, q);
+      return true;
+    }
+
+    let am = t.match(/^\/(?:adieu|goodbye)\s+([\s\S]+)$/i);
+    if (am) {
+      if (!canAdmin) { await deny(sock, jid, msg); return true; }
+      const cA = Object.assign({}, cfgFor(jid), { goodbye: am[1].slice(0, 500) });
+      await saveCfg(jid, cA);
+      await sock.sendMessage(jid, { text: '✅ Message d adieu enregistre.' }, q);
+      return true;
     }
 
     if (/^\/insultes$/.test(s.trim())) {
