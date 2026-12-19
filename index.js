@@ -451,6 +451,29 @@ async function handleMessage(msg, opts) {
     let reply = await aiReply(history, text, meta);
     if (!reply) {
       note('ai null for ' + jid);
+      const retryDelays = [15000, 30000, 60000];
+      let attempt = 0;
+      const tryAgain = async () => {
+        try {
+          const later = await aiReply(history, text, meta);
+          if (later) {
+            await sleep(humanDelay(text, later));
+            await sock.sendMessage(jid, { text: later }, isGroup ? { quoted: msg } : undefined);
+            await pushHistory(jid, 'user', text).catch(() => {});
+            await pushHistory(jid, 'assistant', later).catch(() => {});
+            note('late ai reply ' + jid + ' ' + later.length);
+            return;
+          }
+        } catch (e) { note('late retry failed ' + e.message); }
+        attempt++;
+        if (attempt < retryDelays.length) {
+          setTimeout(tryAgain, retryDelays[attempt]);
+        } else {
+          await sock.sendMessage(jid, { text: 'Je suis un peu chargé là 🙏 Réessaie dans une minute.' }, isGroup ? { quoted: msg } : undefined).catch(() => {});
+          note('ai null after retry ' + jid);
+        }
+      };
+      setTimeout(tryAgain, retryDelays[0]);
       return;
     }
     if (delayMs >= APOLOGY_MIN_MS) {
