@@ -13,7 +13,8 @@ import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfil
 import {
   handleCommand, moderateGroup, startFeatures, botAdmin, moderationOff, confirmPending, hasPending,
   saveIncomingSticker, replyWithSticker, stats as featureStats, publishStatus, applyGroupConfig,
-  resolveGroup, getGroupConfig, sendAnnouncement,
+  resolveGroup, getGroupConfig, sendAnnouncement, rememberMessage, onParticipantsUpdate,
+  adminStatusMap, generateAndSendImage,
 } from './features.js';
 import { VERSION, OWNER_NAME, OWNER_PHONE, OWNER_PHONES } from './config.js';
 
@@ -178,6 +179,10 @@ async function start() {
       for (const c of cs || []) if (c && c.id && c.id.endsWith('@s.whatsapp.net')) contactIds.add(c.id);
     });
 
+    sock.ev.on('group-participants.update', async (upd) => {
+      try { await onParticipantsUpdate(sock, upd); } catch (e) { note('welcome failed ' + e.message); }
+    });
+
     sock.ev.on('groups.upsert', async (groups) => {
       for (const g of groups || []) {
         try {
@@ -336,6 +341,8 @@ async function handleMessage(msg) {
 
   if (!text) return;
 
+  if (isGroup) rememberMessage(jid, msg, text, senderPn || sender);
+
   if (isGroup) {
     try {
       const moderated = await moderateGroup({ sock, msg, jid, text, sender, senderPn, pushName });
@@ -397,11 +404,13 @@ async function handleMessage(msg) {
       note('ai null for ' + jid);
       return;
     }
+    const imgMatch = reply.match(/\[\[IMG:([^\]]+)\]\]/i);
     const tokens = {
       menu: /\[\[MENU\]\]/i.test(reply),
       channel: /\[\[CHANNEL\]\]/i.test(reply),
+      image: imgMatch ? imgMatch[1].trim() : null,
     };
-    reply = String(reply).replace(/\[\[(CARD|MENU|CHANNEL)\]\]/gi, '').replace(/\n{2,}/g, '\n').trim();
+    reply = String(reply).replace(/\[\[(CARD|MENU|CHANNEL|IMG:[^\]]*)\]\]/gi, '').replace(/\n{2,}/g, '\n').trim();
     const wait = humanDelay(text, reply);
     await sleep(wait);
     if (reply && !isGroup && Math.random() < 0.06 && !/whatsapp\.com\/channel/.test(reply)) {
@@ -409,6 +418,7 @@ async function handleMessage(msg) {
     }
     if (reply) await sock.sendMessage(jid, { text: reply }, isGroup ? { quoted: msg } : undefined);
     if (tokens.menu) await handleCommand({ sock, msg, jid, isGroup, text: '/menu', sender, senderPn, pushName }).catch(() => {});
+    if (tokens.image) await generateAndSendImage(sock, jid, tokens.image, isGroup ? msg : null).catch(() => false);
     if (tokens.channel) await sock.sendMessage(jid, {
       text: '📣 Ma chaine : https://whatsapp.com/channel/0029VbEqmgRKmCPPk7HNz332',
     }, isGroup ? { quoted: msg } : undefined).catch(() => {});
@@ -526,6 +536,19 @@ app.get('/dbcheck', async (req, res) => {
     }
   }
   res.json(out);
+});
+
+app.get('/debug', async (req, res) => {
+  let admins = {};
+  try { if (sock && sock.user) admins = await adminStatusMap(sock); } catch (e) { admins = { error: e.message }; }
+  res.json({
+    version: VERSION,
+    connected: Boolean(sock && sock.user),
+    uptime: Math.round(process.uptime()),
+    features: featureStats,
+    admins,
+    notes: recent.slice(-20),
+  });
 });
 
 app.get('/health', (req, res) => {
