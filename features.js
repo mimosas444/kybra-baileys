@@ -45,8 +45,8 @@ export function ownerVcard() {
     'ORG:WebNote',
     'TITLE:' + CREATOR_TITLE,
     'TEL;type=CELL;type=VOICE;waid=' + OWNER_PHONE + ':+' + OWNER_PHONE,
-    'URL:' + WEBNOTE_URL,
-    'NOTE:' + CREATOR_TITLE + ' · WebNote',
+    'URL:' + 'https://webnote-gold.vercel.app/u/kenny',
+    'NOTE:' + CREATOR_TITLE + ' · WebNote · webnote-gold.vercel.app/u/kenny',
     'END:VCARD',
   ].join('\n');
 }
@@ -55,6 +55,12 @@ export async function sendOwnerCard(sock, jid, quoted) {
   await sock.sendMessage(
     jid,
     { contacts: { displayName: OWNER_NAME + ' · WebNote', contacts: [{ vcard: ownerVcard() }] } },
+    quoted ? { quoted } : undefined
+  );
+  await new Promise((r) => setTimeout(r, 700));
+  await sock.sendMessage(
+    jid,
+    { text: '🔗 https://webnote-gold.vercel.app/u/kenny' },
     quoted ? { quoted } : undefined
   );
 }
