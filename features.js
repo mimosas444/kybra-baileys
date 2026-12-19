@@ -963,6 +963,26 @@ export async function handleCommand(ctx) {
     return true;
   }
 
+  // presentation WebNote
+  if (/web\s*note/i.test(s) || /(ton|le|son) (site|application|appli?)/i.test(s)) {
+    if (!/^(non|nn|nope)\b/i.test(s)) {
+      const text = [
+        '🌐 *WebNote.* — _decouvre ce que les gens pensent vraiment de toi._',
+        '',
+        '💌 *Messages anonymes* : partage ton lien et reçois des avis honnêtes, 100 % anonymes. Personne ne saura qui a ecrit.',
+        '💬 *Chat de groupe* : discute en direct avec la communaute.',
+        '📌 *Mon Espace* : objectifs a cocher, habitudes, note du jour et suivi de progression.',
+        '🔔 *Notifications* : alertes et rappels, meme application fermee.',
+        '📱 Gratuit, installable sur ton telephone.',
+        '',
+        '👉 Cree ton compte : https://webnote-gold.vercel.app',
+        '👤 Mon createur Kenny : https://webnote-gold.vercel.app/u/kenny',
+      ].join('\n');
+      await sock.sendMessage(jid, { text }, q);
+      return true;
+    }
+  }
+
   // image generee
   let im = t.match(/^\/(?:image|img|imagine|dessine|draw)\s+([\s\S]+)$/i);
   if (im) {
