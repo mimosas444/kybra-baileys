@@ -154,3 +154,30 @@ export async function removeTask(id) {
     await fetch(URL + '/rest/v1/wa_memory?jid=eq.' + encodeURIComponent('task:' + id), { method: 'DELETE', headers: headers() });
   } catch (e) { console.error('removeTask failed', e.message); }
 }
+
+// --- petit magasin cle/valeur (version annoncee, drapeaux) ---
+const kvMem = new Map();
+
+export async function getKV(key) {
+  if (!enabled) return kvMem.has(key) ? kvMem.get(key) : null;
+  try {
+    const r = await fetch(URL + '/rest/v1/wa_memory?jid=eq.' + encodeURIComponent('kv:' + key) + '&select=content&limit=1', { headers: headers() });
+    if (!r.ok) return kvMem.has(key) ? kvMem.get(key) : null;
+    const rows = await r.json();
+    if (!rows || !rows[0]) return null;
+    try { return JSON.parse(rows[0].content).v; } catch (e) { return rows[0].content; }
+  } catch (e) { return kvMem.has(key) ? kvMem.get(key) : null; }
+}
+
+export async function setKV(key, value) {
+  kvMem.set(key, value);
+  if (!enabled) return;
+  try {
+    await fetch(URL + '/rest/v1/wa_memory?jid=eq.' + encodeURIComponent('kv:' + key), { method: 'DELETE', headers: headers() });
+    await fetch(URL + '/rest/v1/wa_memory', {
+      method: 'POST',
+      headers: headers({ Prefer: 'return=minimal' }),
+      body: JSON.stringify([{ jid: 'kv:' + key, role: 'kv', content: JSON.stringify({ v: value }) }]),
+    });
+  } catch (e) { console.error('setKV failed', e.message); }
+}
