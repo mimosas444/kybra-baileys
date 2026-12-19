@@ -37,6 +37,7 @@ const groupCache = new Map();
 const handledIds = new Set();
 const lastApologyAt = new Map();
 let lastSeenAt = 0;
+let lastSeenWrite = 0;
 let heartbeatTimer = null;
 const APOLOGY_MIN_MS = 2 * 60 * 1000;
 const CATCHUP_MAX_MS = 72 * 3600 * 1000;
@@ -218,7 +219,7 @@ async function start() {
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
       if (type !== 'notify' && type !== 'append') return;
       const nowMs = Date.now();
-      const floor = Math.max(nowMs - CATCHUP_MAX_MS, (lastSeenAt || nowMs - 180000) - 2 * 60 * 1000);
+      const floor = Math.max(nowMs - CATCHUP_MAX_MS, (lastSeenAt || nowMs - 180000) - 30000);
       for (const msg of messages) {
         const ts = Number(msg.messageTimestamp || 0) * 1000;
         const jid = (msg.key && msg.key.remoteJid) || '';
@@ -240,6 +241,11 @@ async function start() {
         }
         try {
           await handleMessage(msg, { upsertType: type, ts });
+          lastSeenAt = Date.now();
+          if (lastSeenAt - lastSeenWrite > 1500) {
+            lastSeenWrite = lastSeenAt;
+            setKV('lastSeen', lastSeenAt).catch(() => {});
+          }
         } catch (e) {
           if (id) handledIds.delete(id);
           console.error('message error', e.message);
@@ -439,6 +445,7 @@ async function handleMessage(msg, opts) {
       admin: isGroup ? await botAdmin(sock, jid) : false,
       modOff: isGroup ? moderationOff(jid) : false,
       version: VERSION,
+      firstContact: !history || !history.length,
       delayedMinutes: delayMs >= APOLOGY_MIN_MS ? Math.round(delayMs / 60000) : 0,
     };
     let reply = await aiReply(history, text, meta);
