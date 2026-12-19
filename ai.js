@@ -190,6 +190,7 @@ async function callGemini(model, history, text, meta, key, withSearch) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(25000),
   });
   if (r.ok) {
     const j = await r.json();
@@ -238,6 +239,7 @@ async function callGroq(model, messages, key) {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
     body: JSON.stringify({ model, temperature: 0.8, max_tokens: 800, messages }),
+    signal: AbortSignal.timeout(20000),
   });
   if (r.ok) {
     const j = await r.json();
@@ -264,10 +266,43 @@ async function askGroq(history, text, meta) {
         }
         note('groq ' + res.status + ' ' + model + ' ' + res.body);
         if (res.status === 404 || res.status === 400) { cool(model, 6 * 3600 * 1000, 'groq dead'); break; }
-        if (res.status === 429) { cool(model, 10 * 60 * 1000, 'groq quota'); break; }
+        if (res.status === 429) {
+          const daily = /per day|RPD/i.test(res.body || '');
+          cool(model, daily ? 60 * 60 * 1000 : 60 * 1000, daily ? 'groq daily quota' : 'groq quota');
+          break;
+        }
         if (res.status === 401) break;
       } catch (e) { note('groq exception ' + model + ' ' + e.message); }
     }
+  }
+  return null;
+}
+
+async function askKilo(history, text, meta) {
+  const models = [process.env.KILO_MODEL, 'kilo-auto/free', 'nvidia/nemotron-3.5-lightning:free', 'upstage/solar-mini-4-5-free'].filter(Boolean);
+  const messages = [{ role: 'system', content: systemFor(meta) }]
+    .concat((history || []).slice(-8).map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content || '').slice(0, 900) })))
+    .concat([{ role: 'user', content: String(text || '').slice(0, 1500) }]);
+  for (const model of models) {
+    try {
+      const r = await fetch('https://ai-gateway.kilo.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, messages, max_tokens: 900, temperature: 0.8 }),
+        signal: AbortSignal.timeout(35000),
+      });
+      if (!r.ok) { note('kilo ' + r.status + ' ' + model + ' ' + (await r.text()).slice(0, 160)); continue; }
+      const j = await r.json();
+      const msg = ((j.choices || [])[0] || {}).message || {};
+      let out = String(msg.content || '').trim();
+      if (!out && msg.reasoning) {
+        const mm = String(msg.reasoning).match(/(?:^|\n)\s*(?:Final(?: answer)?|Reponse|Réponse|Kybra)\s*:\s*([\s\S]+)$/i);
+        if (mm) out = mm[1].trim();
+      }
+      if (!out) { note('kilo empty ' + model + ' ' + (j.model || '')); continue; }
+      aiState.model = 'kilo:' + (j.model || model); aiState.at = new Date().toISOString();
+      return out.slice(0, 1500);
+    } catch (e) { note('kilo failed ' + model + ' ' + e.message); }
   }
   return null;
 }
@@ -282,6 +317,8 @@ export async function aiReply(history, text, meta) {
   if (g) return g;
   const q = await askGroq(history, text, m);
   if (q) return q;
+  const k = await askKilo(history, text, m);
+  if (k) return k;
   return null;
 }
 
