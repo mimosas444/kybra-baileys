@@ -49,6 +49,7 @@ function systemFor(meta) {
     parts.push('Tu discutes en prive avec cette personne.');
   }
   if (name) parts.push("Ton interlocuteur s'appelle " + name + ' : tu peux l\'appeler par son prenom de temps en temps, pas a chaque phrase.');
+  if (name && m.firstContact) parts.push("C'est ton tout premier message avec cette personne : commence par la saluer par son prenom/pseudo (" + name + ") de facon chill et naturelle, genre Salut " + name + " — puis reponds a son message. Une seule fois, pas a chaque message.");
   if (m.quoted && m.quoted.text) {
     parts.push('La personne repond a ce message' + (m.quoted.author ? ' de ' + m.quoted.author : '') + ' : " ' + String(m.quoted.text).slice(0, 600) + ' ". Ta reponse doit coller a ce message cite.');
   }
