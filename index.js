@@ -34,6 +34,18 @@ const announced = new Map();
 const lastReply = new Map();
 const msgCount = new Map();
 const groupCache = new Map();
+const handledIds = new Set();
+const lastApologyAt = new Map();
+let lastSeenAt = 0;
+let heartbeatTimer = null;
+const APOLOGY_MIN_MS = 2 * 60 * 1000;
+const CATCHUP_MAX_MS = 72 * 3600 * 1000;
+const APOLOGY_LINES = [
+  'Désolé pour le petit contretemps 🙏',
+  'Pardon pour le petit retard 🙏',
+  'Oups, désolé pour le contretemps 🙏',
+  'Désolé, j ai mis un peu de temps à répondre 🙏',
+];
 
 const recent = [];
 let sock = null;
@@ -142,8 +154,18 @@ async function start() {
           () => Array.from(new Set([...contactIds, ...knownJids]))
         );
         note('connected ' + VERSION);
+        try {
+          const saved = Number(await getKV('lastSeen').catch(() => null)) || 0;
+          lastSeenAt = saved || (Date.now() - 45 * 60 * 1000);
+          await setKV('lastSeen', Date.now()).catch(() => {});
+          if (heartbeatTimer) clearInterval(heartbeatTimer);
+          heartbeatTimer = setInterval(() => { setKV('lastSeen', Date.now()).catch(() => {}); }, 15000);
+          note('catchup floor ' + new Date(lastSeenAt).toISOString());
+        } catch (e) { note('lastSeen load failed ' + e.message); }
       }
       if (connection === 'close') {
+        if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+        setKV('lastSeen', Date.now()).catch(() => {});
         const code =
           lastDisconnect && lastDisconnect.error && lastDisconnect.error.output
             ? lastDisconnect.error.output.statusCode
@@ -195,14 +217,31 @@ async function start() {
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
       if (type !== 'notify' && type !== 'append') return;
+      const nowMs = Date.now();
+      const floor = Math.max(nowMs - CATCHUP_MAX_MS, (lastSeenAt || nowMs - 180000) - 2 * 60 * 1000);
       for (const msg of messages) {
+        const ts = Number(msg.messageTimestamp || 0) * 1000;
+        const jid = (msg.key && msg.key.remoteJid) || '';
         if (type === 'append') {
-          const ts = Number(msg.messageTimestamp || 0) * 1000;
-          if (!ts || Date.now() - ts > 180000) continue;
+          if (!ts || ts < floor) continue;
+          if (jid.endsWith('@g.us')) {
+            const t = extractText(msg);
+            if (!/kybra/i.test(t) && !/^\//.test(t)) continue;
+          }
+        }
+        const id = msg.key && msg.key.id;
+        if (id) {
+          if (handledIds.has(id)) continue;
+          handledIds.add(id);
+          if (handledIds.size > 4000) {
+            const it = handledIds.values();
+            for (let i = 0; i < 1000; i++) handledIds.delete(it.next().value);
+          }
         }
         try {
-          await handleMessage(msg);
+          await handleMessage(msg, { upsertType: type, ts });
         } catch (e) {
+          if (id) handledIds.delete(id);
           console.error('message error', e.message);
         }
       }
@@ -305,8 +344,10 @@ async function maybeAnnounce(jid) {
   note('announced ' + VERSION + ' to ' + jid);
 }
 
-async function handleMessage(msg) {
+async function handleMessage(msg, opts) {
   const jid = msg.key.remoteJid || '';
+  const tsMs = Number(msg.messageTimestamp || 0) * 1000;
+  const delayMs = tsMs ? Math.max(0, Date.now() - tsMs) : 0;
   if (!jid) return;
   if (jid.endsWith('@newsletter')) return;
 
@@ -398,11 +439,20 @@ async function handleMessage(msg) {
       admin: isGroup ? await botAdmin(sock, jid) : false,
       modOff: isGroup ? moderationOff(jid) : false,
       version: VERSION,
+      delayedMinutes: delayMs >= APOLOGY_MIN_MS ? Math.round(delayMs / 60000) : 0,
     };
     let reply = await aiReply(history, text, meta);
     if (!reply) {
       note('ai null for ' + jid);
       return;
+    }
+    if (delayMs >= APOLOGY_MIN_MS) {
+      const lastA = lastApologyAt.get(jid) || 0;
+      if (Date.now() - lastA > 10 * 60 * 1000) {
+        lastApologyAt.set(jid, Date.now());
+        reply = pick(APOLOGY_LINES) + ' ' + reply;
+        note('late reply ' + jid + ' ' + Math.round(delayMs / 60000) + 'min');
+      }
     }
     const imgMatch = reply.match(/\[\[IMG:([^\]]+)\]\]/i);
     const tokens = {
@@ -509,6 +559,8 @@ app.get('/diag', (req, res) => {
     connected: Boolean(sock && sock.user),
     version: VERSION,
     cardUrl: WEBNOTE_URL,
+    lastSeen: lastSeenAt ? new Date(lastSeenAt).toISOString() : null,
+    handled: handledIds.size,
     userId: sock && sock.user ? sock.user.id : null,
     aiErrors,
     aiState,
