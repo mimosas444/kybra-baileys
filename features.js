@@ -2,14 +2,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { downloadMediaMessage } from 'baileys';
-import { listTasks, saveTask, removeTask } from './store.js';
+import { listTasks, saveTask, removeTask, getUsage, bumpUsage } from './store.js';
 import {
   MENU_TEXT, ANNOUNCE_TEXT, OWNER_NAME, OWNER_PHONE, OWNER_PHONES, CHANNEL_URL, CHANNEL_JID,
-  TZ_OFFSET_H, INSULT_WORDS, LINK_WORDS, VERSION, WEBNOTE_URL, CREATOR_TITLE, DEFAULT_RULES,
+  TZ_OFFSET_H, INSULT_WORDS, LINK_WORDS, VERSION, WEBNOTE_URL, CREATOR_TITLE, DEFAULT_RULES, DAILY_IMAGE_LIMIT,
 } from './config.js';
 
 const idOf = (j) => String(j || '').split('@')[0].split(':')[0];
-const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’`]/g, "'");
+const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[â`]/g, "'");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const STICKER_DIR = path.join(process.cwd(), 'stickers');
 
@@ -42,12 +42,12 @@ export function ownerVcard() {
     'BEGIN:VCARD',
     'VERSION:3.0',
     'N:;' + OWNER_NAME + ';;;',
-    'FN:' + OWNER_NAME + ' · WebNote',
+    'FN:' + OWNER_NAME + ' Â· WebNote',
     'ORG:WebNote',
     'TITLE:' + CREATOR_TITLE,
     'TEL;type=CELL;type=VOICE;waid=' + OWNER_PHONE + ':+' + OWNER_PHONE,
     'URL:' + 'https://webnote-gold.vercel.app/u/kenny',
-    'NOTE:' + CREATOR_TITLE + ' · WebNote · webnote-gold.vercel.app/u/kenny',
+    'NOTE:' + CREATOR_TITLE + ' Â· WebNote Â· webnote-gold.vercel.app/u/kenny',
     'END:VCARD',
   ].join('\n');
 }
@@ -55,7 +55,7 @@ export function ownerVcard() {
 export async function sendOwnerCard(sock, jid, quoted) {
   await sock.sendMessage(
     jid,
-    { contacts: { displayName: OWNER_NAME + ' · WebNote', contacts: [{ vcard: ownerVcard() }] } },
+    { contacts: { displayName: OWNER_NAME + ' Â· WebNote', contacts: [{ vcard: ownerVcard() }] } },
     quoted ? { quoted } : undefined
   );
   await new Promise((r) => setTimeout(r, 700));
@@ -67,11 +67,11 @@ export async function sendOwnerCard(sock, jid, quoted) {
 }
 
 const OWNER_CARD_TEXT = [
-  '🌐 *WebNote.*',
+  'ð *WebNote.*',
   '_Messages anonymes_',
   'https://webnote-gold.vercel.app',
   '',
-  '👤 Mon créateur : Kenny',
+  'ð¤ Mon crÃ©ateur : Kenny',
   'https://webnote-gold.vercel.app/u/kenny',
 ].join('\n');
 
@@ -81,7 +81,7 @@ export async function sendMenu(sock, jid, quoted) {
 
 export async function sendChannel(sock, jid, quoted) {
   const text = [
-    '📣 *Ma chaine WhatsApp*',
+    'ð£ *Ma chaine WhatsApp*',
     CHANNEL_URL,
     '',
     '_Une actu utile ou un sondage par semaine, sans spam._',
@@ -173,7 +173,7 @@ export function parseWhen(raw, now) {
     month = +m[2] - 1;
     if (m[3]) year = +m[3] < 100 ? 2000 + +m[3] : +m[3];
   } else {
-    m = /(\d{1,2})\s+(janvier|fevrier|février|mars|avril|mai|juin|juillet|aout|août|septembre|octobre|novembre|decembre|décembre)/i.exec(s);
+    m = /(\d{1,2})\s+(janvier|fevrier|fÃ©vrier|mars|avril|mai|juin|juillet|aout|aoÃ»t|septembre|octobre|novembre|decembre|dÃ©cembre)/i.exec(s);
     if (m) {
       day = +m[1];
       month = MONTHS.indexOf(norm(m[2]));
@@ -227,15 +227,16 @@ export function parseWhen(raw, now) {
 function cleanBody(raw) {
   return String(raw || '')
     .replace(/^[\s,;:.-]+/, '')
-    .replace(/^\s*(de|des|du|d'|d|que|qu'|pour|to|a|à)\s+/i, '')
+    .replace(/^\s*(de|des|du|d'|d|que|qu'|pour|to|a|Ã )\s+/i, '')
     .replace(/\s+(de|d'|que|qu')\s*$/i, '')
     .replace(/\s{2,}/g, ' ')
     .trim()
-    .replace(/^[,;:.\-–—\s]+/, '');
+    .replace(/^[,;:.\-ââ\s]+/, '');
 }
 
 // ---------- rappels ----------
-const REMIND_VERB = /(rappelle[- ]?moi|rappelle|\brappel\b|remind(?:er)? me|\bremind\b|sonje|memoriz|rapel)/i;
+const REMIND_VERB = /(rappelle[- ]?moi|rappelle|\brappel\b|remind(?:er)? me|\bremind\b|sonje|memoriz|rapel|fais[- ]moi penser|fais moi penser|pense a me rappeler|pa bliye|oublie pas de me)/i;
+const REMIND_HINT = /(rappelle|rappel|remind|sonje|rapel|fais[- ]moi penser|fais moi penser|pense a me|pa bliye|oublie pas de me|n'?oublie pas de me|remember to)/i;
 
 function stripTimeExpressions(raw) {
   let s = String(raw || '');
@@ -243,15 +244,15 @@ function stripTimeExpressions(raw) {
     /dans\s+\d{1,3}\s*(?:h|heures?|hrs?)\s*\d{0,2}\s*(?:min(?:utes?)?)?/gi,
     /dans\s+\d{1,4}\s*(?:secondes?|secs?|minutes?|mins?|mn|m)\b/gi,
     /dans\s+(?:un\s+quart\s+d'?heure|une?\s+demi[- ]?heure|une?\s+heure|deux\s+heures)/gi,
-    /\b(?:apr[èe]s[- ]demain|demain|aujourd'?hui)\b/gi,
-    /\b(?:ce\s+matin|ce\s+soir|cet?\s+apr[èe]s[- ]midi)\b/gi,
+    /\b(?:apr[Ã¨e]s[- ]demain|demain|aujourd'?hui)\b/gi,
+    /\b(?:ce\s+matin|ce\s+soir|cet?\s+apr[Ã¨e]s[- ]midi)\b/gi,
     /\b(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b/gi,
     /\b(?:le\s+)?\d{1,2}\s*[/.-]\s*\d{1,2}(?:\s*[/.-]\s*\d{2,4})?\b/g,
-    /\b\d{1,2}\s+(?:janvier|fevrier|février|mars|avril|mai|juin|juillet|aout|août|septembre|octobre|novembre|decembre|décembre)\b/gi,
-    /\b(?:[àa]|vers)\s*\d{1,2}\s*(?:h|:)\s*\d{0,2}\b/gi,
+    /\b\d{1,2}\s+(?:janvier|fevrier|fÃ©vrier|mars|avril|mai|juin|juillet|aout|aoÃ»t|septembre|octobre|novembre|decembre|dÃ©cembre)\b/gi,
+    /\b(?:[Ã a]|vers)\s*\d{1,2}\s*(?:h|:)\s*\d{0,2}\b/gi,
     /\b\d{1,2}\s*(?:h|:)\s*\d{0,2}\b/gi,
     /\b\d{1,4}\s*(?:minutes?|mins?|mn|m)\b/gi,
-    /\b(?:matin|soir|apres[- ]midi|apr[èe]s[- ]midi)\b/gi,
+    /\b(?:matin|soir|apres[- ]midi|apr[Ã¨e]s[- ]midi)\b/gi,
   ];
   for (const pat of pats) s = s.replace(pat, ' ');
   return s.replace(/\s+/g, ' ').trim();
@@ -276,7 +277,7 @@ export function parseReminder(text) {
     .replace(/\bsonje\b/gi, ' ')
     .replace(/\brapel\b/gi, ' ')
     .replace(/\b(s'?il te plait|stp|svp)\b/gi, ' ');
-  const when = parseWhen(core);
+  const when = parseWhen(core.replace(/\bnan\b/gi, 'dans'));
   if (!when) return null;
   if (when.at.getTime() < Date.now() - 60000) return null;
   const rest = stripTimeExpressions(core);
@@ -296,6 +297,30 @@ async function createReminder(jid, rem, author) {
 
 function myReminders(jid, author) {
   return tasks.filter((x) => x.kind === 'reminder' && (x.jid === jid || (author && x.author === author)));
+}
+
+
+async function aiParseReminder(text) {
+  try {
+    const now = new Date();
+    const p = parts(now);
+    const localIso = p.y + '-' + String(p.mo + 1).padStart(2, '0') + '-' + String(p.d).padStart(2, '0') + ' ' + String(p.h).padStart(2, '0') + ':' + String(p.mi).padStart(2, '0');
+    const prompt = [
+      'Tu es un extracteur de rappels. Heure locale actuelle en Haiti (UTC-5) : ' + localIso + '.',
+      'Message recu : "' + String(text || '').replace(/"/g, ' ').slice(0, 500) + '"',
+      "Si ce message demande bien de creer un rappel (francais, creole haitien ou anglais), reponds UNIQUEMENT par un JSON valide : {\"task\":\"la chose a rappeler, courte, sans le verbe ni l heure\",\"minutes\":nombre entier de minutes a partir de maintenant}.",
+      'Exemples : "dans 20 min" = 20 ; "dans 2h" = 120 ; "ce soir" sans heure = minutes jusqu a 20h ; "demain" sans heure = minutes jusqu a demain 9h ; une heure ou une date precise = minutes correspondantes. Maximum 43200.',
+      'Si ce n est pas une demande de rappel, reponds UNIQUEMENT : {"task":"","minutes":0}',
+    ].join('\n');
+    const out = await generate([], prompt);
+    const m = String(out || '').match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    const j = JSON.parse(m[0]);
+    const mins = Number(j.minutes);
+    const task = String(j.task || '').trim();
+    if (!task || !isFinite(mins) || mins <= 0 || mins > 43200) return null;
+    return { at: new Date(Date.now() + mins * 60000), body: task.slice(0, 300) };
+  } catch (e) { return null; }
 }
 
 // ---------- groupes ----------
@@ -442,13 +467,13 @@ async function sanction(sock, jid, targetJid, reason) {
   const tag = '@' + idOf(targetJid);
   if (n < cfg.maxWarnings) {
     await sock.sendMessage(jid, {
-      text: '⚠️ ' + tag + ' — ' + reason + '.\\nAvertissement *' + n + '/' + cfg.maxWarnings + '*. La prochaine fois, exclusion.',
+      text: 'â ï¸ ' + tag + ' â ' + reason + '.\\nAvertissement *' + n + '/' + cfg.maxWarnings + '*. La prochaine fois, exclusion.',
       mentions: [targetJid],
     }).catch(() => {});
   } else {
     warnings.delete(key);
     await sock.sendMessage(jid, {
-      text: '🚪 ' + tag + ' est exclu : ' + reason + '.',
+      text: 'ðª ' + tag + ' est exclu : ' + reason + '.',
       mentions: [targetJid],
     }).catch(() => {});
     try {
@@ -537,7 +562,7 @@ export async function executiveAction(sock, jid, sender, msg, text, kind, sender
   if (kind === 'kick') {
     await sock.groupParticipantsUpdate(jid, [tid], 'remove');
     stats.kicked++;
-    await sock.sendMessage(jid, { text: '🚪 @' + idOf(tid) + ' a ete exclu par l admin.', mentions: [tid] });
+    await sock.sendMessage(jid, { text: 'ðª @' + idOf(tid) + ' a ete exclu par l admin.', mentions: [tid] });
     return null;
   }
   if (kind === 'warn') {
@@ -546,17 +571,17 @@ export async function executiveAction(sock, jid, sender, msg, text, kind, sender
   }
   if (kind === 'unwarn') {
     warnings.delete(jid + '|' + idOf(tid));
-    await sock.sendMessage(jid, { text: '✅ Avertissements de @' + idOf(tid) + ' remis a zero.', mentions: [tid] });
+    await sock.sendMessage(jid, { text: 'â Avertissements de @' + idOf(tid) + ' remis a zero.', mentions: [tid] });
     return null;
   }
   if (kind === 'promote') {
     await sock.groupParticipantsUpdate(jid, [tid], 'promote');
-    await sock.sendMessage(jid, { text: '⭐ @' + idOf(tid) + ' est maintenant admin.', mentions: [tid] });
+    await sock.sendMessage(jid, { text: 'â­ @' + idOf(tid) + ' est maintenant admin.', mentions: [tid] });
     return null;
   }
   if (kind === 'demote') {
     await sock.groupParticipantsUpdate(jid, [tid], 'demote');
-    await sock.sendMessage(jid, { text: '⬇️ @' + idOf(tid) + ' n est plus admin.', mentions: [tid] });
+    await sock.sendMessage(jid, { text: 'â¬ï¸ @' + idOf(tid) + ' n est plus admin.', mentions: [tid] });
     return null;
   }
   return null;
@@ -587,10 +612,10 @@ export async function proposePoll(sock, jid, question, options, quoted, direct) 
     return true;
   }
   const preview = [
-    '*📊 Apercu du sondage*',
+    '*ð Apercu du sondage*',
     '',
     '*' + String(question).slice(0, 200) + '*',
-    ...opts.map((o) => '○ ' + o),
+    ...opts.map((o) => 'â ' + o),
     '',
     '_Reponds *ok* pour publier, ou *annule*._',
   ].join('\n');
@@ -607,18 +632,18 @@ export async function proposeEvent(sock, jid, ev, quoted, direct) {
   if (direct) {
     const okD = await sendEvent(sock, jid, ev);
     if (!okD) {
-      await sock.sendMessage(jid, { text: '*🗓️ ' + ev.name + '*\n🕒 ' + fmtFull(ev.start) + (ev.location ? '\n📍 ' + ev.location : '') });
+      await sock.sendMessage(jid, { text: '*ðï¸ ' + ev.name + '*\nð ' + fmtFull(ev.start) + (ev.location ? '\nð ' + ev.location : '') });
     }
     pending.delete(jid);
     return true;
   }
   const lines = [
-    '*🗓️ Apercu de l evenement*',
+    '*ðï¸ Apercu de l evenement*',
     '',
     '*' + ev.name + '*',
-    '🕒 ' + fmtFull(ev.start) + (ev.end ? ' → ' + fmt(ev.end) : ''),
+    'ð ' + fmtFull(ev.start) + (ev.end ? ' â ' + fmt(ev.end) : ''),
   ];
-  if (ev.location) lines.push('📍 ' + ev.location);
+  if (ev.location) lines.push('ð ' + ev.location);
   if (ev.description) lines.push('', '_' + ev.description + '_');
   lines.push('', '_Reponds *ok* pour creer, ou *annule*._');
   await sock.sendMessage(jid, { text: lines.join('\n') }, quoted ? { quoted } : undefined);
@@ -660,7 +685,7 @@ export async function confirmPending(sock, jid, text, author) {
     await sock.sendMessage(jid, { text: 'Ok, j annule. Rien n a ete publie.' });
     return true;
   }
-  if (!/^(ok+|okay|oui|yep|vas[- ]?y|go|c'?est bon|envoie|publie|valide|d'?accord|parfait|👍)\b/.test(s)) return false;
+  if (!/^(ok+|okay|oui|yep|vas[- ]?y|go|c'?est bon|envoie|publie|valide|d'?accord|parfait|ð)\b/.test(s)) return false;
   pending.delete(jid);
   if (p.kind === 'poll') {
     await sendPollNative(sock, jid, p.data.question, p.data.options);
@@ -670,7 +695,7 @@ export async function confirmPending(sock, jid, text, author) {
     const ok = await sendEvent(sock, jid, p.data);
     if (!ok) {
       await sock.sendMessage(jid, {
-        text: '*🗓️ ' + p.data.name + '*\n🕒 ' + fmtFull(p.data.start) + (p.data.location ? '\n📍 ' + p.data.location : '') + (p.data.description ? '\n\n' + p.data.description : ''),
+        text: '*ðï¸ ' + p.data.name + '*\nð ' + fmtFull(p.data.start) + (p.data.location ? '\nð ' + p.data.location : '') + (p.data.description ? '\n\n' + p.data.description : ''),
       });
     }
     stats.events++;
@@ -741,8 +766,8 @@ export async function publishStatus(kind) {
           const url = 'https://www.artic.edu/iiif/2/' + d.image_id + '/full/1080,/0/default.jpg';
           const artist = String(d.artist_display || '').split('\n')[0].trim();
           const caption = [
-            '🎨 ' + (d.title || 'Oeuvre du jour'),
-            artist + (d.date_display ? ' · ' + d.date_display : ''),
+            'ð¨ ' + (d.title || 'Oeuvre du jour'),
+            artist + (d.date_display ? ' Â· ' + d.date_display : ''),
             '',
             '_Un peu de beau dans le fil._',
           ].join('\n');
@@ -861,19 +886,150 @@ async function sendListNative(sock, jid, title, items, quoted) {
   return false;
 }
 
+const IMG_UA = 'Mozilla/5.0 (compatible; Kybra/1.4)';
+const imgLog = [];
+function imgNote(m) { imgLog.push(new Date().toISOString() + ' ' + String(m).slice(0, 160)); if (imgLog.length > 40) imgLog.shift(); }
+export function imageDiag() { return imgLog.slice(-12); }
+
+function looksLikeImage(buf, ct) {
+  if (!buf || buf.length < 1000) return false;
+  if (/^image\//i.test(ct || '')) return true;
+  if (buf[0] === 0xff && buf[1] === 0xd8) return true;
+  if (buf[0] === 0x89 && buf[1] === 0x50) return true;
+  if (buf.slice(0, 4).toString() === 'RIFF') return true;
+  return false;
+}
+
+async function grabImage(url, opts) {
+  try {
+    const r = await fetch(url, Object.assign({ signal: AbortSignal.timeout(90000) }, opts || {}));
+    if (!r.ok) { imgNote('http ' + r.status + ' ' + String(url).slice(0, 70)); return null; }
+    const ct = r.headers.get('content-type') || '';
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (!looksLikeImage(buf, ct)) { imgNote('not image (' + ct + ')'); return null; }
+    return buf;
+  } catch (e) { imgNote('err ' + e.message); return null; }
+}
+
+async function imgCloudflare(p) {
+  const acc = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const tok = process.env.CLOUDFLARE_API_TOKEN;
+  if (!acc || !tok) return null;
+  try {
+    const r = await fetch('https://api.cloudflare.com/client/v4/accounts/' + acc + '/ai/run/@cf/black-forest-labs/flux-1-schnell', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: p.slice(0, 1800), steps: 4 }),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!r.ok) { imgNote('cloudflare http ' + r.status); return null; }
+    const j = await r.json();
+    const b64 = j && j.result && j.result.image;
+    if (!b64) { imgNote('cloudflare empty'); return null; }
+    const buf = Buffer.from(b64, 'base64');
+    return looksLikeImage(buf, 'image/jpeg') ? buf : null;
+  } catch (e) { imgNote('cloudflare err ' + e.message); return null; }
+}
+
+async function imgPollinationsPro(p) {
+  const key = process.env.POLLINATIONS_API_KEY;
+  if (!key) return null;
+  const url = 'https://gen.pollinations.ai/image/' + encodeURIComponent(p) + '?model=flux&width=1024&height=1024&seed=' + Math.floor(Math.random() * 1000000);
+  return grabImage(url, { headers: { Authorization: 'Bearer ' + key, 'User-Agent': IMG_UA } });
+}
+
+async function imgPollinationsLegacy(p, model) {
+  const url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(p) + '?width=1024&height=1024&nologo=true&model=' + model + '&seed=' + Math.floor(Math.random() * 1000000);
+  return grabImage(url, { headers: { 'User-Agent': IMG_UA } });
+}
+
+async function imgOvh(p) {
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (process.env.OVH_AI_TOKEN) headers.Authorization = 'Bearer ' + process.env.OVH_AI_TOKEN;
+    const r = await fetch('https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/images/generations', {
+      method: 'POST', headers,
+      body: JSON.stringify({ model: 'stable-diffusion-xl-base-v10', prompt: p.slice(0, 1000), size: '1024x1024', n: 1, response_format: 'b64_json' }),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!r.ok) { imgNote('ovh http ' + r.status); return null; }
+    const j = await r.json();
+    const d = j && j.data && j.data[0];
+    if (d && d.b64_json) { const b = Buffer.from(d.b64_json, 'base64'); if (looksLikeImage(b, 'image/png')) return b; }
+    if (d && d.url) return grabImage(d.url);
+    imgNote('ovh empty');
+    return null;
+  } catch (e) { imgNote('ovh err ' + e.message); return null; }
+}
+
+async function imgHorde(p) {
+  const key = process.env.AI_HORDE_API_KEY || '0000000000';
+  const headers = { apikey: key, 'Client-Agent': 'Kybra:1.4:anonymous', 'Content-Type': 'application/json' };
+  try {
+    const r = await fetch('https://aihorde.net/api/v2/generate/async', {
+      method: 'POST', headers,
+      body: JSON.stringify({ prompt: p.slice(0, 1000), params: { width: 512, height: 512, steps: 20, cfg_scale: 7, sampler_name: 'k_euler', n: 1 }, nsfw: false, censor_nsfw: true, r2: true }),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!r.ok) { imgNote('horde http ' + r.status); return null; }
+    const j = await r.json();
+    const id = j && j.id;
+    if (!id) { imgNote('horde no id'); return null; }
+    const deadline = Date.now() + 110000;
+    let done = false;
+    while (Date.now() < deadline) {
+      await sleep(6000);
+      const c = await fetch('https://aihorde.net/api/v2/generate/check/' + id, { headers, signal: AbortSignal.timeout(15000) }).then((x) => x.json()).catch(() => null);
+      if (c && c.faulted) { imgNote('horde faulted'); return null; }
+      if (c && c.done) { done = true; break; }
+    }
+    if (!done) { imgNote('horde timeout'); return null; }
+    const s = await fetch('https://aihorde.net/api/v2/generate/status/' + id, { headers, signal: AbortSignal.timeout(20000) }).then((x) => x.json()).catch(() => null);
+    const img = s && s.generations && s.generations[0] && s.generations[0].img;
+    if (!img) { imgNote('horde no image'); return null; }
+    return grabImage(img);
+  } catch (e) { imgNote('horde err ' + e.message); return null; }
+}
+
 export async function generateAndSendImage(sock, jid, prompt, quoted) {
   const p = String(prompt || '').trim().slice(0, 400);
   if (!p) return false;
-  const url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(p) + '?width=1024&height=1024&nologo=true&seed=' + Math.floor(Math.random() * 1000000);
+  const isGroup = String(jid || '').endsWith('@g.us');
+  const fromMsg = quoted && quoted.key ? quoted : null;
+  const userId = (isGroup && fromMsg && (fromMsg.key.participant || fromMsg.key.senderPn || fromMsg.key.participantPn)) || jid;
+  const day = new Date(Date.now() - TZ_OFFSET_H * 3600 * 1000).toISOString().slice(0, 10);
+  let usage = { tokens: 0, images: 0 };
+  try { usage = await getUsage(day, userId); } catch (e) {}
+  if (Number(usage.images || 0) >= DAILY_IMAGE_LIMIT) {
+    await sock.sendMessage(jid, { text: '🎨 Tu as utilisé tes ' + DAILY_IMAGE_LIMIT + ' images du jour. La limite se remet à zéro à minuit, reviens demain.' }, quoted ? { quoted } : undefined).catch(() => {});
+    imgNote('quota hit ' + userId);
+    return true;
+  }
+  let buf = null;
+  let usedBy = '';
+  const chain = [
+    ['cloudflare-flux', () => imgCloudflare(p)],
+    ['pollinations-key', () => imgPollinationsPro(p)],
+    ['pollinations-flux', () => imgPollinationsLegacy(p, 'flux')],
+    ['pollinations-turbo', () => imgPollinationsLegacy(p, 'turbo')],
+    ['ovh-sdxl', () => imgOvh(p)],
+    ['ai-horde', () => imgHorde(p)],
+  ];
+  for (const [name, fn] of chain) {
+    try {
+      const out = await fn();
+      if (out) { buf = out; usedBy = name; break; }
+    } catch (e) { imgNote(name + ' err ' + e.message); }
+  }
+  if (!buf) { imgNote('all providers failed for ' + p.slice(0, 40)); return false; }
   try {
-    const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Kybra/1.3)' } });
-    if (!r.ok) return false;
-    const buf = Buffer.from(await r.arrayBuffer());
-    if (!buf || buf.length < 1000) return false;
     await sock.sendMessage(jid, { image: buf, caption: '🎨 ' + p.slice(0, 200) }, quoted ? { quoted } : undefined);
     stats.images++;
+    try { await bumpUsage(day, userId, 'images', 1); } catch (e) {}
+    imgNote('ok via ' + usedBy + ' for ' + userId);
     return true;
   } catch (e) {
+    imgNote('send failed ' + e.message);
     return false;
   }
 }
@@ -946,14 +1102,14 @@ export async function handleCommand(ctx) {
   const wnAt = webnotePending.get(jid);
   if (wnAt) {
     if (Date.now() - wnAt > 15 * 60 * 1000) webnotePending.delete(jid);
-    else if (/^(oui|ouais|wi|yes|yep|yé|ok|okay|vas[- ]?y|go|carrement|volontiers|bien sur|pourquoi pas|avec plaisir|explique|expliques|montre|dis[- ]?moi|plus de details|plus de detail|en detail|stp|s'?il te plait|je veux bien|d'?accord|dacc|comment)\b/.test(s)) {
+    else if (/^(oui|ouais|wi|yes|yep|yÃ©|ok|okay|vas[- ]?y|go|carrement|volontiers|bien sur|pourquoi pas|avec plaisir|explique|expliques|montre|dis[- ]?moi|plus de details|plus de detail|en detail|stp|s'?il te plait|je veux bien|d'?accord|dacc|comment)\b/.test(s)) {
       webnotePending.delete(jid);
-      const lines = ["Avec plaisir, je t'explique en détail 👇","","🌐 *WebNote en 3 étapes*","1. Tu crées ton compte gratuitement.","2. Tu partages ton lien (par exemple webnote-gold.vercel.app/u/tonpseudo) sur WhatsApp, en statut ou ailleurs.","3. Les gens t'écrivent anonymement et tu reçois leurs messages dans ta boîte privée.","","💌 *Messages anonymes*","Chaque personne qui clique sur ton lien peut t'envoyer un message jusqu'à 500 caractères sans donner son nom. Toi non plus, tu ne sais pas qui a écrit.","Quelques exemples de ce que tu peux recevoir :","• « Tu es tellement drôle 😏 »","• « J'ai un truc à te dire… »","• « On devrait se reparler »","• « Franchement, tu m'impressionnes, continue comme ça. »","","💬 *Discussion anonyme*","Sur ton profil, quelqu'un peut lancer une discussion en direct avec toi : tu vois la conversation et ses réponses, mais jamais son identité. Toi aussi tu peux démarrer une discussion anonyme avec quelqu'un depuis son lien.","","📌 *Mon Espace*","Tu notes tes objectifs, tu coches tes habitudes chaque jour et tu écris ta note du jour. L'app suit ta progression et t'envoie des rappels même fermée.","","👉 Prêt à essayer ? https://webnote-gold.vercel.app","Tu veux que je t'explique une partie en particulier ?"];
+      const lines = ["Avec plaisir, je t'explique en dÃ©tail ð","","ð *WebNote en 3 Ã©tapes*","1. Tu crÃ©es ton compte gratuitement.","2. Tu partages ton lien (par exemple webnote-gold.vercel.app/u/tonpseudo) sur WhatsApp, en statut ou ailleurs.","3. Les gens t'Ã©crivent anonymement et tu reÃ§ois leurs messages dans ta boÃ®te privÃ©e.","","ð *Messages anonymes*","Chaque personne qui clique sur ton lien peut t'envoyer un message jusqu'Ã  500 caractÃ¨res sans donner son nom. Toi non plus, tu ne sais pas qui a Ã©crit.","Quelques exemples de ce que tu peux recevoir :","â¢ Â« Tu es tellement drÃ´le ð Â»","â¢ Â« J'ai un truc Ã  te direâ¦ Â»","â¢ Â« On devrait se reparler Â»","â¢ Â« Franchement, tu m'impressionnes, continue comme Ã§a. Â»","","ð¬ *Discussion anonyme*","Sur ton profil, quelqu'un peut lancer une discussion en direct avec toi : tu vois la conversation et ses rÃ©ponses, mais jamais son identitÃ©. Toi aussi tu peux dÃ©marrer une discussion anonyme avec quelqu'un depuis son lien.","","ð *Mon Espace*","Tu notes tes objectifs, tu coches tes habitudes chaque jour et tu Ã©cris ta note du jour. L'app suit ta progression et t'envoie des rappels mÃªme fermÃ©e.","","ð PrÃªt Ã  essayer ? https://webnote-gold.vercel.app","Tu veux que je t'explique une partie en particulier ?"];
       await sock.sendMessage(jid, { text: lines.join('\n') }, q);
       return true;
     } else if (/^(non|nan|nn|nope|pas maintenant|plus tard|non merci|ca va)\b/.test(s)) {
       webnotePending.delete(jid);
-      await sock.sendMessage(jid, { text: 'Pas de souci, quand tu veux 👍' }, q);
+      await sock.sendMessage(jid, { text: 'Pas de souci, quand tu veux ð' }, q);
       return true;
     } else if (s.length > 2) {
       webnotePending.delete(jid);
@@ -965,7 +1121,7 @@ export async function handleCommand(ctx) {
 
   if (/^\/(qui|whoami|about)$/.test(s.trim()) || /^(tu es qui|c'?est qui toi|presente[- ]toi)$/.test(s.trim())) {
     await sock.sendMessage(jid, {
-      text: '*Kybra* — assistant WhatsApp.\nJe reponds, je rappelle, je modere, je publie. Tape `/menu` pour tout voir.',
+      text: '*Kybra* â assistant WhatsApp.\nJe reponds, je rappelle, je modere, je publie. Tape `/menu` pour tout voir.',
     }, q);
     return true;
   }
@@ -977,8 +1133,8 @@ export async function handleCommand(ctx) {
 
   // contact : uniquement sur demande explicite
   const creatorAsk = /(createur|kreyat|fondateur|qui t'?a (cree|fait|programme|developpe|construit|concu))/i.test(s) || /(ton|le) (boss|patron|dev|developpeur)/i.test(s);
-  if (creatorAsk || /^\/(contact|fiche)\s+(kenny|createur|créateur)$/i.test(t) || /(donne[- ]moi|envoie[- ]moi|je veux|comment).{0,20}(contact|fiche|numero|numéro).{0,20}(kenny|createur|créateur)/i.test(t)) {
-    await sock.sendMessage(jid, { text: 'Voila sa fiche 👇' }, q);
+  if (creatorAsk || /^\/(contact|fiche)\s+(kenny|createur|crÃ©ateur)$/i.test(t) || /(donne[- ]moi|envoie[- ]moi|je veux|comment).{0,20}(contact|fiche|numero|numÃ©ro).{0,20}(kenny|createur|crÃ©ateur)/i.test(t)) {
+    await sock.sendMessage(jid, { text: 'Voila sa fiche ð' }, q);
     await sendOwnerCard(sock, jid, msg);
     return true;
   }
@@ -987,8 +1143,8 @@ export async function handleCommand(ctx) {
   if (/web\s*note/i.test(s) || /(ton|son) (site|application|appli?)/i.test(s) || /(site|application|appli?)( de| d.?)? ?(kenny|kybra|webnote)/i.test(s)) {
     if (!/^(non|nn|nope)\b/i.test(s)) {
       const pseudo = String(pushName || '').trim().replace(/\s+/g, ' ').slice(0, 30);
-      const lines = ["Salut {pseudo} 👋","","🌐 *WebNote* — l'app qui te montre ce que les gens pensent vraiment de toi.","","💌 *Messages anonymes* : partage ton lien et reçois des avis honnêtes. Personne ne saura qui a écrit.","💬 *Discussion anonyme* : lance une conversation en direct avec quelqu'un et reçois ses réponses, sans dévoiler ton identité.","👥 *Chat de groupe* : échange en temps réel avec la communauté.","📌 *Mon Espace* : objectifs à cocher, habitudes, note du jour et suivi de progression.","🔔 *Notifications* : alertes et rappels, même appli fermée.","📱 Gratuit, installable sur ton téléphone.","","👉 Pour découvrir : https://webnote-gold.vercel.app","👤 Créée par Kenny : https://webnote-gold.vercel.app/u/kenny","","Si un jour ça te tente, vas-y, jette un œil et dis-moi ce que tu en penses. Tu veux que je t'explique plus en détail comment ça marche ?"];
-      lines[0] = pseudo ? lines[0].replace('{pseudo}', '@' + pseudo) : 'Salut 👋';
+      const lines = ["Salut {pseudo} ð","","ð *WebNote* â l'app qui te montre ce que les gens pensent vraiment de toi.","","ð *Messages anonymes* : partage ton lien et reÃ§ois des avis honnÃªtes. Personne ne saura qui a Ã©crit.","ð¬ *Discussion anonyme* : lance une conversation en direct avec quelqu'un et reÃ§ois ses rÃ©ponses, sans dÃ©voiler ton identitÃ©.","ð¥ *Chat de groupe* : Ã©change en temps rÃ©el avec la communautÃ©.","ð *Mon Espace* : objectifs Ã  cocher, habitudes, note du jour et suivi de progression.","ð *Notifications* : alertes et rappels, mÃªme appli fermÃ©e.","ð± Gratuit, installable sur ton tÃ©lÃ©phone.","","ð Pour dÃ©couvrir : https://webnote-gold.vercel.app","ð¤ CrÃ©Ã©e par Kenny : https://webnote-gold.vercel.app/u/kenny","","Si un jour Ã§a te tente, vas-y, jette un Åil et dis-moi ce que tu en penses. Tu veux que je t'explique plus en dÃ©tail comment Ã§a marche ?"];
+      lines[0] = pseudo ? lines[0].replace('{pseudo}', '@' + pseudo) : 'Salut ð';
       await sock.sendMessage(jid, { text: lines.join('\n') }, q);
       webnotePending.set(jid, Date.now());
       return true;
@@ -998,7 +1154,7 @@ export async function handleCommand(ctx) {
   // image generee
   let im = t.match(/^\/(?:image|img|imagine|dessine|draw)\s+([\s\S]+)$/i);
   if (im) {
-    await sock.sendMessage(jid, { text: '🎨 Je genere, environ 10 secondes...' }, q);
+    await sock.sendMessage(jid, { text: 'ð¨ Je genere, environ 10 secondes...' }, q);
     const okImg = await generateAndSendImage(sock, jid, im[1], msg);
     if (!okImg) await sock.sendMessage(jid, { text: 'Generation impossible la, reessaie dans un instant.' }, q);
     return true;
@@ -1037,7 +1193,7 @@ export async function handleCommand(ctx) {
     }
     const resP = await purgeMessages(sock, jid, kw, 300);
     await sock.sendMessage(jid, {
-      text: '🧹 ' + resP.n + ' message(s) supprime(s)' + (kw ? ' (mot : ' + kw + ')' : '') + (resP.fail ? ', ' + resP.fail + ' echec(s)' : '') + '.',
+      text: 'ð§¹ ' + resP.n + ' message(s) supprime(s)' + (kw ? ' (mot : ' + kw + ')' : '') + (resP.fail ? ', ' + resP.fail + ' echec(s)' : '') + '.',
     }, q);
     return true;
   }
@@ -1047,8 +1203,8 @@ export async function handleCommand(ctx) {
     const mine = myReminders(jid, senderPn || sender);
     if (!mine.length) await sock.sendMessage(jid, { text: 'Aucun rappel en attente.' }, q);
     else {
-      const list = mine.slice(0, 15).map((x, i) => (i + 1) + '. ' + fmtFull(new Date(x.at)) + ' — ' + x.text).join('\n');
-      await sock.sendMessage(jid, { text: '⏰ *Rappels en attente*\n\n' + list + '\n\n`/annule 1` pour en supprimer un.' }, q);
+      const list = mine.slice(0, 15).map((x, i) => (i + 1) + '. ' + fmtFull(new Date(x.at)) + ' â ' + x.text).join('\n');
+      await sock.sendMessage(jid, { text: 'â° *Rappels en attente*\n\n' + list + '\n\n`/annule 1` pour en supprimer un.' }, q);
     }
     return true;
   }
@@ -1061,7 +1217,7 @@ export async function handleCommand(ctx) {
     else {
       tasks = tasks.filter((x) => x.id !== target.id);
       await removeTask(target.id);
-      await sock.sendMessage(jid, { text: 'Rappel supprime : « ' + target.text + ' »' }, q);
+      await sock.sendMessage(jid, { text: 'Rappel supprime : Â« ' + target.text + ' Â»' }, q);
     }
     return true;
   }
@@ -1081,7 +1237,7 @@ export async function handleCommand(ctx) {
   }
 
   // evenement : apercu avant creation
-  m = t.match(/^\/(?:event|evenement|événement|evento)\s+([\s\S]+)$/i);
+  m = t.match(/^\/(?:event|evenement|Ã©vÃ©nement|evento)\s+([\s\S]+)$/i);
   if (m) {
     const bits = m[1].split('|').map((x) => x.trim());
     const name = bits[0];
@@ -1106,9 +1262,9 @@ export async function handleCommand(ctx) {
 
   if (/^\/stats$/.test(s.trim())) {
     if (!isOwnerPn(senderPn || sender) && !(isGroup && (await requesterInfo(sock, jid, sender, senderPn)).creator)) { await deny(sock, jid, msg); return true; }
-    const lines = ['*📈 Kybra — v' + VERSION + '*', ''];
-    for (const [k, v] of Object.entries(stats)) lines.push('› ' + k + ' : ' + v);
-    lines.push('› rappels en attente : ' + tasks.filter((x) => x.kind === 'reminder').length);
+    const lines = ['*ð Kybra â v' + VERSION + '*', ''];
+    for (const [k, v] of Object.entries(stats)) lines.push('âº ' + k + ' : ' + v);
+    lines.push('âº rappels en attente : ' + tasks.filter((x) => x.kind === 'reminder').length);
     await sock.sendMessage(jid, { text: lines.join('\n') }, q);
     return true;
   }
@@ -1137,10 +1293,10 @@ export async function handleCommand(ctx) {
     try { code = await sock.groupInviteCode(created.id); } catch (e) {}
     stats.groups++;
     await sock.sendMessage(jid, {
-      text: '✅ *Groupe cree*\n\n*' + subject + '*\n' + (code ? 'Lien : https://chat.whatsapp.com/' + code : 'Je te donnerai le lien des que possible.') + '\n\n_Ajoute-moi comme admin et je prends la moderation en main._',
+      text: 'â *Groupe cree*\n\n*' + subject + '*\n' + (code ? 'Lien : https://chat.whatsapp.com/' + code : 'Je te donnerai le lien des que possible.') + '\n\n_Ajoute-moi comme admin et je prends la moderation en main._',
     }, q);
     try {
-      await sock.sendMessage(created.id, { text: 'Salut 👋 Kybra au rapport. Ajoutez-moi admin et je gere le groupe : insultes, spam, liens. `/regles` pour les regles, `/menu` pour mes commandes.' });
+      await sock.sendMessage(created.id, { text: 'Salut ð Kybra au rapport. Ajoutez-moi admin et je gere le groupe : insultes, spam, liens. `/regles` pour les regles, `/menu` pour mes commandes.' });
     } catch (e) {}
     return true;
   }
@@ -1150,7 +1306,7 @@ export async function handleCommand(ctx) {
       const md = await meta(sock, jid, true);
       if (!isBotAdmin(sock, md)) { await sock.sendMessage(jid, { text: 'Je dois etre admin pour creer un lien.' }, q); return true; }
       const code = await sock.groupInviteCode(jid);
-      await sock.sendMessage(jid, { text: '🔗 https://chat.whatsapp.com/' + code }, q);
+      await sock.sendMessage(jid, { text: 'ð https://chat.whatsapp.com/' + code }, q);
     } catch (e) {
       await sock.sendMessage(jid, { text: 'Je ne peux pas creer de lien ici.' }, q);
     }
@@ -1181,21 +1337,21 @@ export async function handleCommand(ctx) {
         }
         const resN = await purgeMessages(sock, jid, kwN, 300);
         await sock.sendMessage(jid, {
-          text: '🧹 ' + resN.n + ' message(s) supprime(s)' + (kwN ? ' (mot : ' + kwN + ')' : '') + (resN.fail ? ', ' + resN.fail + ' echec(s)' : '') + '.',
+          text: 'ð§¹ ' + resN.n + ' message(s) supprime(s)' + (kwN ? ' (mot : ' + kwN + ')' : '') + (resN.fail ? ', ' + resN.fail + ' echec(s)' : '') + '.',
         }, q);
         return true;
       }
       if (/(ferme|bloque|silence|mute)/.test(low) && /(groupe|group)/.test(low)) {
         try {
           await sock.groupSettingUpdate(jid, 'announcement');
-          await sock.sendMessage(jid, { text: '🔇 Groupe ferme : seuls les admins ecrivent.' }, q);
+          await sock.sendMessage(jid, { text: 'ð Groupe ferme : seuls les admins ecrivent.' }, q);
         } catch (e) { await sock.sendMessage(jid, { text: 'Fermeture impossible : ' + e.message }, q); }
         return true;
       }
       if (/(ouvre|debloque|rouvre|unmute)/.test(low) && /(groupe|group)/.test(low)) {
         try {
           await sock.groupSettingUpdate(jid, 'not_announcement');
-          await sock.sendMessage(jid, { text: '🔊 Groupe rouvert.' }, q);
+          await sock.sendMessage(jid, { text: 'ð Groupe rouvert.' }, q);
         } catch (e) { await sock.sendMessage(jid, { text: 'Ouverture impossible : ' + e.message }, q); }
         return true;
       }
@@ -1203,7 +1359,7 @@ export async function handleCommand(ctx) {
 
     if (/^\/regles$/.test(s.trim())) {
       const c = cfgFor(jid);
-      await sock.sendMessage(jid, { text: '*📜 Regles du groupe*\n\n' + (c.rules || '_Aucune regle definie._') }, q);
+      await sock.sendMessage(jid, { text: '*ð Regles du groupe*\n\n' + (c.rules || '_Aucune regle definie._') }, q);
       return true;
     }
 
@@ -1212,7 +1368,7 @@ export async function handleCommand(ctx) {
       if (!canAdmin) { await deny(sock, jid, msg); return true; }
       const c = Object.assign({}, cfgFor(jid), { rules: t.replace(/^\/regles\s+/i, '').slice(0, 1200) });
       await saveCfg(jid, c);
-      await sock.sendMessage(jid, { text: '✅ *Regles enregistrees*\n\n' + c.rules }, q);
+      await sock.sendMessage(jid, { text: 'â *Regles enregistrees*\n\n' + c.rules }, q);
       return true;
     }
 
@@ -1222,7 +1378,7 @@ export async function handleCommand(ctx) {
       const on = /^(on|oui)$/.test(m[1]);
       const c = Object.assign({}, cfgFor(jid), { mod: on });
       await saveCfg(jid, c);
-      await sock.sendMessage(jid, { text: on ? '🛡️ *Moderation active.* Insulte, spam ou lien = suppression + avertissement.' : '🔓 *Moderation desactivee* sur ce groupe.' }, q);
+      await sock.sendMessage(jid, { text: on ? 'ð¡ï¸ *Moderation active.* Insulte, spam ou lien = suppression + avertissement.' : 'ð *Moderation desactivee* sur ce groupe.' }, q);
       return true;
     }
 
@@ -1231,7 +1387,7 @@ export async function handleCommand(ctx) {
       if (!canAdmin) { await deny(sock, jid, msg); return true; }
       const c = Object.assign({}, cfgFor(jid), { antilink: /^(on|oui)$/.test(m[1]) });
       await saveCfg(jid, c);
-      await sock.sendMessage(jid, { text: c.antilink ? '🔗 Antilink active : les liens des membres seront supprimes.' : '🔗 Antilink desactive.' }, q);
+      await sock.sendMessage(jid, { text: c.antilink ? 'ð Antilink active : les liens des membres seront supprimes.' : 'ð Antilink desactive.' }, q);
       return true;
     }
 
@@ -1240,7 +1396,7 @@ export async function handleCommand(ctx) {
       if (!canAdmin) { await deny(sock, jid, msg); return true; }
       const c = Object.assign({}, cfgFor(jid), { antispam: /^(on|oui)$/.test(m[1]) });
       await saveCfg(jid, c);
-      await sock.sendMessage(jid, { text: c.antispam ? '🚫 Antispam active.' : '🚫 Antispam desactive.' }, q);
+      await sock.sendMessage(jid, { text: c.antispam ? 'ð« Antispam active.' : 'ð« Antispam desactive.' }, q);
       return true;
     }
 
@@ -1250,10 +1406,10 @@ export async function handleCommand(ctx) {
       try {
         await sock.groupSettingUpdate(jid, 'announcement');
         const mins = m[1] ? parseInt(m[1], 10) : 0;
-        await sock.sendMessage(jid, { text: '🔇 Groupe ferme : seuls les admins ecrivent' + (mins ? ' pendant ' + mins + ' min.' : '.') }, q);
+        await sock.sendMessage(jid, { text: 'ð Groupe ferme : seuls les admins ecrivent' + (mins ? ' pendant ' + mins + ' min.' : '.') }, q);
         if (mins > 0) {
           setTimeout(async () => {
-            try { await sock.groupSettingUpdate(jid, 'not_announcement'); await sock.sendMessage(jid, { text: '🔊 Groupe rouvert, tout le monde peut ecrire.' }); } catch (e) {}
+            try { await sock.groupSettingUpdate(jid, 'not_announcement'); await sock.sendMessage(jid, { text: 'ð Groupe rouvert, tout le monde peut ecrire.' }); } catch (e) {}
           }, mins * 60000);
         }
       } catch (e) { await sock.sendMessage(jid, { text: 'Je n ai pas pu fermer le groupe : ' + e.message }, q); }
@@ -1264,7 +1420,7 @@ export async function handleCommand(ctx) {
       if (!canAdmin) { await deny(sock, jid, msg); return true; }
       try {
         await sock.groupSettingUpdate(jid, 'not_announcement');
-        await sock.sendMessage(jid, { text: '🔊 Groupe rouvert, tout le monde peut ecrire.' }, q);
+        await sock.sendMessage(jid, { text: 'ð Groupe rouvert, tout le monde peut ecrire.' }, q);
       } catch (e) { await sock.sendMessage(jid, { text: 'Je n ai pas pu rouvrir : ' + e.message }, q); }
       return true;
     }
@@ -1297,7 +1453,7 @@ export async function handleCommand(ctx) {
       if (!canAdmin) { await deny(sock, jid, msg); return true; }
       const mdT = await meta(sock, jid, true);
       const idsT = (mdT.participants || []).map((x) => x.id).filter(Boolean);
-      const msgT = t.replace(/^\/tagall\s*/i, '').trim() || '📣';
+      const msgT = t.replace(/^\/tagall\s*/i, '').trim() || 'ð£';
       await sock.sendMessage(jid, { text: msgT + '\n\n' + idsT.map((x) => '@' + idOf(x)).join(' '), mentions: idsT });
       return true;
     }
@@ -1306,7 +1462,7 @@ export async function handleCommand(ctx) {
       const lines = (recentMsgs.get(jid) || []).slice(-60).map((x) => idOf(x.sender) + ': ' + x.text).join('\n');
       if (!lines) { await sock.sendMessage(jid, { text: 'Rien a resumer pour le moment.' }, q); return true; }
       const sum = await generate([], 'Voici les derniers messages d un groupe WhatsApp. Resume en 5 points maximum, en francais, ton neutre et clair.\n\n' + lines.slice(-4000));
-      await sock.sendMessage(jid, { text: sum ? '🧠 *Resume*\n\n' + String(sum).slice(0, 1500) : 'Resume indisponible.' }, q);
+      await sock.sendMessage(jid, { text: sum ? 'ð§  *Resume*\n\n' + String(sum).slice(0, 1500) : 'Resume indisponible.' }, q);
       return true;
     }
 
@@ -1315,7 +1471,7 @@ export async function handleCommand(ctx) {
       const adminsI = (mdI.participants || []).filter((x) => x.admin);
       const cfgI = cfgFor(jid);
       await sock.sendMessage(jid, {
-        text: '*📋 ' + (mdI.subject || 'Groupe') + '*\n' +
+        text: '*ð ' + (mdI.subject || 'Groupe') + '*\n' +
           'Membres : ' + (mdI.participants || []).length + '\n' +
           'Admins : ' + adminsI.length + '\n' +
           'Je suis admin : ' + (isBotAdmin(sock, mdI) ? 'oui' : 'non') + '\n' +
@@ -1332,7 +1488,7 @@ export async function handleCommand(ctx) {
       if (!canAdmin) { await deny(sock, jid, msg); return true; }
       const cB = Object.assign({}, cfgFor(jid), { welcome: bm[1].slice(0, 500) });
       await saveCfg(jid, cB);
-      await sock.sendMessage(jid, { text: '✅ Message d accueil enregistre. Utilise {user} pour la mention.' }, q);
+      await sock.sendMessage(jid, { text: 'â Message d accueil enregistre. Utilise {user} pour la mention.' }, q);
       return true;
     }
 
@@ -1341,12 +1497,12 @@ export async function handleCommand(ctx) {
       if (!canAdmin) { await deny(sock, jid, msg); return true; }
       const cA = Object.assign({}, cfgFor(jid), { goodbye: am[1].slice(0, 500) });
       await saveCfg(jid, cA);
-      await sock.sendMessage(jid, { text: '✅ Message d adieu enregistre.' }, q);
+      await sock.sendMessage(jid, { text: 'â Message d adieu enregistre.' }, q);
       return true;
     }
 
     if (/^\/insultes$/.test(s.trim())) {
-      await sock.sendMessage(jid, { text: 'Mots surveilles : ' + INSULT_WORDS.length + '.\n`' + INSULT_WORDS.slice(0, 25).join('`, `') + '`…' }, q);
+      await sock.sendMessage(jid, { text: 'Mots surveilles : ' + INSULT_WORDS.length + '.\n`' + INSULT_WORDS.slice(0, 25).join('`, `') + '`â¦' }, q);
       return true;
     }
   }
@@ -1356,9 +1512,21 @@ export async function handleCommand(ctx) {
   if (rem) {
     const task = await createReminder(jid, rem, senderPn || sender);
     await sock.sendMessage(jid, {
-      text: '⏰ *C est note*\n\n« ' + task.text + ' »\n' + fmtFull(rem.at) + '\n\n`/rappels` pour la liste.',
+      text: 'â° *C est note*\n\nÂ« ' + task.text + ' Â»\n' + fmtFull(rem.at) + '\n\n`/rappels` pour la liste.',
     }, q);
     return true;
+  }
+
+  // deuxieme chance : l IA extrait le rappel quand l analyse stricte echoue
+  if (REMIND_HINT.test(s) && !/^\/[a-z]/i.test(s)) {
+    const guessed = await aiParseReminder(t).catch(() => null);
+    if (guessed) {
+      const task2 = await createReminder(jid, guessed, senderPn || sender);
+      await sock.sendMessage(jid, {
+        text: '⏰ *C est noté*\n\n« ' + task2.text + ' »\n' + fmtFull(guessed.at) + '\n\n/rappels pour la liste.',
+      }, q);
+      return true;
+    }
   }
 
   return false;
@@ -1384,11 +1552,25 @@ async function tick() {
   const sock = getSock();
   if (!sock || !sock.user) return;
   for (const t of due) {
+    let ok = false;
     try {
       const mention = t.author && String(t.jid).endsWith('@g.us') ? { mentions: [t.author] } : undefined;
       const tag = mention ? '@' + idOf(t.author) + ' ' : '';
       await sock.sendMessage(t.jid, Object.assign({ text: '⏰ *Rappel*\n\n' + tag + t.text }, mention || {}));
-    } catch (e) {}
+      ok = true;
+    } catch (e) {
+      t.attempts = (Number(t.attempts) || 0) + 1;
+      t.lastError = String((e && e.message) || e).slice(0, 140);
+    }
+    if (!ok) {
+      if ((Number(t.attempts) || 0) >= 40) {
+        tasks = tasks.filter((x) => x.id !== t.id);
+        await removeTask(t.id);
+      } else {
+        try { await saveTask(t); } catch (e) {}
+      }
+      continue;
+    }
     tasks = tasks.filter((x) => x.id !== t.id);
     await removeTask(t.id);
   }
@@ -1445,6 +1627,7 @@ export function startFeatures(sockGetter, generator, targetsGetter) {
   loadTasks().catch(() => {});
   setTimeout(() => { loadTasks().catch(() => {}); tick().catch(() => {}); }, 8000);
   setInterval(() => { tick().catch(() => {}); }, 15000);
+  setInterval(() => { loadTasks().catch(() => {}); }, 5 * 60 * 1000);
   setInterval(() => { channelTick().catch(() => {}); }, 10 * 60 * 1000);
   setTimeout(() => { channelTick().catch(() => {}); }, 60000);
   setInterval(() => { dailyTick().catch(() => {}); }, 30 * 60 * 1000);
