@@ -458,6 +458,17 @@ async function deleteMsg(sock, jid, msg) {
   }
 }
 
+const GROUP_WARN_LINES = [
+  '😌 @TAG, on se calme. REASON. Avertissement N/MAX. La prochaine, je te sors.',
+  '🥱 @TAG, le respect c est pas optionnel. REASON. Avertissement N/MAX.',
+  '😏 @TAG, t as testé la modération. REASON. Avertissement N/MAX. Prochain écart = dehors.',
+  '🧊 @TAG, ici on parle correctement. REASON. Avertissement N/MAX.',
+];
+const GROUP_KICK_LINES = [
+  '🚪 @TAG est exclu : REASON. La porte était ouverte, fallait juste parler correctement.',
+  '👋 @TAG prend la sortie : REASON. Pas de rancune.',
+  '🧊 @TAG est exclu : REASON. Ici, le respect passe avant tout.',
+];
 async function sanction(sock, jid, targetJid, reason) {
   const cfg = cfgFor(jid);
   const key = jid + '|' + idOf(targetJid);
@@ -466,16 +477,14 @@ async function sanction(sock, jid, targetJid, reason) {
   stats.warned++;
   const tag = '@' + idOf(targetJid);
   if (n < cfg.maxWarnings) {
-    await sock.sendMessage(jid, {
-      text: 'â ï¸ ' + tag + ' â ' + reason + '.\\nAvertissement *' + n + '/' + cfg.maxWarnings + '*. La prochaine fois, exclusion.',
-      mentions: [targetJid],
-    }).catch(() => {});
+    const tpl = GROUP_WARN_LINES[Math.floor(Math.random() * GROUP_WARN_LINES.length)];
+    const text = tpl.replace('@TAG', tag).replace('REASON', reason).replace('N', String(n)).replace('MAX', String(cfg.maxWarnings));
+    await sock.sendMessage(jid, { text, mentions: [targetJid] }).catch(() => {});
   } else {
     warnings.delete(key);
-    await sock.sendMessage(jid, {
-      text: 'ðª ' + tag + ' est exclu : ' + reason + '.',
-      mentions: [targetJid],
-    }).catch(() => {});
+    const tpl = GROUP_KICK_LINES[Math.floor(Math.random() * GROUP_KICK_LINES.length)];
+    const text = tpl.replace('@TAG', tag).replace('REASON', reason);
+    await sock.sendMessage(jid, { text, mentions: [targetJid] }).catch(() => {});
     try {
       await sock.groupParticipantsUpdate(jid, [targetJid], 'remove');
       stats.kicked++;
