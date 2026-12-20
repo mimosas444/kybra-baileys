@@ -141,15 +141,23 @@ export async function generateAndSendVoice(sock, jid, rawText, quoted) {
     vNote('quota vocal atteint ' + userId + ' ' + usage.voices);
     return true;
   }
+  // animation WhatsApp "enregistrement d'audio..." pendant la creation du vocal
+  try { await sock.sendPresenceUpdate('recording', jid); } catch (e) {}
   const out = await synthesizeVoice(text);
-  if (!out) { vNote('echec vocal pour ' + userId); return false; }
+  if (!out) {
+    vNote('echec vocal pour ' + userId);
+    try { await sock.sendPresenceUpdate('paused', jid); } catch (e) {}
+    return false;
+  }
   try {
     await sock.sendMessage(jid, { audio: out.buf, mimetype: out.mime, ptt: out.ptt }, quoted ? { quoted } : undefined);
     try { await bumpUsage(day, userId, 'voices', 1); } catch (e) {}
     vNote('vocal envoye via ' + out.provider + ' pour ' + userId + ' (' + out.buf.length + 'o)');
+    try { await sock.sendPresenceUpdate('paused', jid); } catch (e) {}
     return true;
   } catch (e) {
     vNote('envoi vocal echoue ' + e.message);
+    try { await sock.sendPresenceUpdate('paused', jid); } catch (e) {}
     return false;
   }
 }
