@@ -1,5 +1,5 @@
 // Boutons cliquables, carrousel de cartes et collecte d images depuis le web.
-export const richStats = { buttons: 0, buttonFails: 0, carousels: 0, carouselFails: 0, singleCards: 0, lastQuery: null, lastMode: null, lastCards: 0, history: [] };
+export const richStats = { buttons: 0, buttonFails: 0, carousels: 0, carouselFails: 0, singleCards: 0, rawCarousels: 0, rawFails: 0, lastQuery: null, lastMode: null, lastCards: 0, history: [] };
 
 function note(m) {
   richStats.history.push(new Date().toISOString() + ' ' + String(m).slice(0, 160));
@@ -150,38 +150,73 @@ export async function sendCardButton(sock, jid, card, quoted) {
   }
 }
 
-// ---------- carrousel ----------
+// ---------- carrousel natif (envelope brut verifie mobile) ----------
+async function sendRawCarousel(sock, jid, cards, o) {
+  try {
+    const mod = await import('baileys');
+    const B = mod.default && mod.default.proto ? mod.default : mod;
+    const proto = B.proto || mod.proto;
+    const gen = B.generateWAMessageFromContent || mod.generateWAMessageFromContent;
+    const prep = B.prepareWAMessageMedia || mod.prepareWAMessageMedia;
+    if (!proto || !gen || !prep) throw new Error('exports baileys manquants');
+    const prepared = [];
+    for (const c of cards) {
+      const media = await prep({ image: c.buf }, { upload: sock.waUploadToServer });
+      const imageMessage = media && (media.imageMessage || media);
+      if (!imageMessage) continue;
+      const title = String(c.title || '').slice(0, 100);
+      const desc = String(c.text || '').slice(0, 160);
+      const bodyText = '*' + title + '*' + (desc ? '\n' + desc : '');
+      const card = proto.Message.InteractiveMessage.fromObject({
+        header: proto.Message.InteractiveMessage.Header.fromObject({ title: '', hasMediaAttachment: true, imageMessage }),
+        body: proto.Message.InteractiveMessage.Body.fromObject({ text: bodyText }),
+        footer: proto.Message.InteractiveMessage.Footer.fromObject({ text: 'Kybra' }),
+        nativeFlowMessage: proto.Message.InteractiveMessage.NativeFlowMessage.fromObject({
+          messageVersion: 1,
+          buttons: [{ name: 'cta_url', buttonParamsJson: JSON.stringify({ display_text: String(c.buttonText || 'Regarder').slice(0, 20), url: c.url, merchant_url: c.url }) }],
+        }),
+      });
+      prepared.push(card);
+    }
+    if (!prepared.length) throw new Error('aucune image preparee');
+    const interactive = proto.Message.InteractiveMessage.fromObject({
+      header: { title: '', hasMediaAttachment: false },
+      body: { text: String(o.intro || 'Voici les cartes').slice(0, 300) },
+      footer: { text: String(o.footer || ('Kybra · ' + prepared.length + ' cartes')).slice(0, 60) },
+      carouselMessage: proto.Message.InteractiveMessage.CarouselMessage.fromObject({ cards: prepared, messageVersion: 1 }),
+    });
+    const wrapped = gen(jid, {
+      viewOnceMessage: {
+        message: {
+          messageContextInfo: { deviceListMetadataVersion: 2, deviceListMetadata: {} },
+          interactiveMessage: interactive,
+        },
+      },
+    }, { userJid: sock.user && sock.user.id, quoted: o.quoted });
+    const bizNode = {
+      tag: 'biz',
+      attrs: {},
+      content: [{ tag: 'interactive', attrs: { type: 'native_flow', v: '1' }, content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }] }],
+    };
+    await sock.relayMessage(jid, wrapped.message, { messageId: wrapped.key.id, additionalNodes: [bizNode] });
+    richStats.rawCarousels = (richStats.rawCarousels || 0) + 1;
+    note('carrousel raw ok ' + prepared.length);
+    return true;
+  } catch (e) {
+    richStats.rawFails = (richStats.rawFails || 0) + 1;
+    note('carrousel raw echec ' + e.message);
+    return false;
+  }
+}
+
 export async function sendCarousel(sock, jid, opts) {
   const o = opts || {};
   const cards = (o.cards || []).filter(function (c) { return c && c.buf; }).slice(0, 8);
   if (!cards.length) return false;
-  let nativeOk = false;
-  // 1) API Baileys v7 documentee : interactive.carousel
-  try {
-    const sent = await sock.sendMessage(jid, {
-      interactive: {
-        body: String(o.intro || 'Voici les cartes').slice(0, 300),
-        footer: String(o.footer || 'Kybra').slice(0, 60),
-        carousel: {
-          cards: cards.map(function (c) {
-            return {
-              header: { title: String(c.title || '').slice(0, 60), image: c.buf },
-              body: String(c.text || '').slice(0, 160),
-              footer: 'Kybra',
-              buttons: [{ type: 'cta_url', text: String(c.buttonText || 'Regarder').slice(0, 20), url: c.url, merchantUrl: c.url }],
-            };
-          }),
-          messageVersion: 1,
-        },
-      },
-    }, o.quoted ? { quoted: o.quoted } : undefined);
-    if (sent && sent.key && sent.key.id) { nativeOk = true; richStats.carousels++; note('carrousel natif envoye ' + cards.length); }
-  } catch (e) {
-    note('carrousel API echec ' + e.message);
-  }
-  // 2) Toujours envoyer aussi la version cartes images : les apps mobiles ne rendent pas le carrousel natif.
-  const okFb = await sendCardsFallback(sock, jid, cards, { intro: o.intro || 'Voici les cartes', quoted: o.quoted });
-  return nativeOk || okFb;
+  const rawOk = await sendRawCarousel(sock, jid, cards, o);
+  if (rawOk) { richStats.carousels++; return true; }
+  // Dernier recours seulement : cartes images visibles.
+  return await sendCardsFallback(sock, jid, cards, { intro: o.intro || 'Voici les cartes', quoted: o.quoted });
 }
 
 // ---------- YouTube ----------
@@ -391,14 +426,10 @@ export async function sendCarouselForQuery(sock, jid, query, quoted) {
   const ready = withImg.filter(Boolean).slice(0, 6);
   richStats.lastCards = ready.length;
   if (!ready.length) { richStats.lastMode = 'no-image'; return false; }
-  if (ready.length === 1) {
-    const ok1 = await sendCardsFallback(sock, jid, ready, { intro: '🖼️ *Carte trouvée*', quoted });
-    if (ok1) { richStats.lastMode = 'carte'; return true; }
-  }
   const isVideo = ready.some(function (c) { return /youtube\.com|youtu\.be/i.test(c.url || ''); });
   const intro = isVideo ? '🎬 *Vidéos trouvées*' : '🖼️ *Voici ce que j\'ai trouvé*';
   const ok = await sendCarousel(sock, jid, { intro, cards: ready, footer: 'Kybra · ' + ready.length + ' cartes', quoted });
-  if (ok) { richStats.lastMode = 'carrousel+cartes'; return true; }
+  if (ok) { richStats.lastMode = 'carrousel-natif'; return true; }
   richStats.lastMode = 'echec';
   return false;
 }
