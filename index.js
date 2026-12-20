@@ -9,14 +9,14 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
 } from 'baileys';
 import { aiReply, aiFacts, aiErrors, aiState } from './ai.js';
-import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV } from './store.js';
+import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV, getUsage, bumpUsage } from './store.js';
 import {
   handleCommand, moderateGroup, startFeatures, botAdmin, moderationOff, confirmPending, hasPending,
   saveIncomingSticker, replyWithSticker, stats as featureStats, publishStatus, applyGroupConfig,
   resolveGroup, getGroupConfig, sendAnnouncement, rememberMessage, onParticipantsUpdate,
-  adminStatusMap, generateAndSendImage,
+  adminStatusMap, generateAndSendImage, imageDiag,
 } from './features.js';
-import { VERSION, OWNER_NAME, OWNER_PHONE, OWNER_PHONES, WEBNOTE_URL } from './config.js';
+import { VERSION, OWNER_NAME, OWNER_PHONE, OWNER_PHONES, WEBNOTE_URL, DAILY_TOKEN_LIMIT } from './config.js';
 
 const PORT = process.env.PORT || 3000;
 const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
@@ -458,6 +458,17 @@ async function handleMessage(msg, opts) {
     }
   } catch (e) { note('command failed ' + e.message); }
 
+  // ---------- quota quotidien de tokens IA par utilisateur ----------
+  const dayKey = new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10);
+  try {
+    const usage = await getUsage(dayKey, jid);
+    if (Number(usage.tokens || 0) >= DAILY_TOKEN_LIMIT) {
+      await sock.sendMessage(jid, { text: '🧠 Tu as atteint ta limite de messages IA pour aujourd\'hui. Elle se remet à zéro à minuit, on continue demain.' }, { quoted: msg }).catch(() => {});
+      note('token quota hit ' + jid + ' ' + usage.tokens);
+      return;
+    }
+  } catch (e) { note('usage read failed ' + e.message); }
+
   const now = Date.now();
   const sinceLast = now - (lastReply.get(jid) || 0);
   lastReply.set(jid, now);
@@ -498,6 +509,7 @@ async function handleMessage(msg, opts) {
             await pushHistory(jid, 'user', text).catch(() => {});
             await pushHistory(jid, 'assistant', later).catch(() => {});
             note('late ai reply ' + jid + ' ' + later.length);
+            try { await bumpUsage(dayKey, jid, 'tokens', Math.ceil((String(text || '').length + String(later || '').length) / 4) + 400); } catch (e) {}
             return;
           }
         } catch (e) { note('late retry failed ' + e.message); }
@@ -534,12 +546,13 @@ async function handleMessage(msg, opts) {
     }
     if (reply) await sock.sendMessage(jid, { text: reply }, isGroup ? { quoted: msg } : undefined);
     if (tokens.menu) await handleCommand({ sock, msg, jid, isGroup, text: '/menu', sender, senderPn, pushName }).catch(() => {});
-    if (tokens.image) await generateAndSendImage(sock, jid, tokens.image, isGroup ? msg : null).catch(() => false);
+    if (tokens.image) await generateAndSendImage(sock, jid, tokens.image, msg).catch(() => false);
     if (tokens.channel) await sock.sendMessage(jid, {
       text: 'ð£ Ma chaine : https://whatsapp.com/channel/0029VbEqmgRKmCPPk7HNz332',
     }, isGroup ? { quoted: msg } : undefined).catch(() => {});
     if (!isGroup && Math.random() < 0.15) await reactTo(jid, msg.key, pick(EMOJIS));
     note('replied ' + jid + ' ' + reply.length);
+    try { await bumpUsage(dayKey, jid, 'tokens', Math.ceil((String(text || '').length + String(reply || '').length) / 4) + 400); } catch (e) {}
     await pushHistory(jid, 'user', text).catch(() => {});
     if (reply) await pushHistory(jid, 'assistant', reply).catch(() => {});
 
@@ -671,6 +684,7 @@ app.get('/debug', async (req, res) => {
     notes: recent.slice(-20),
     inbound: inbound.slice(-40),
     waLogs: waLogs.slice(-30),
+    images: imageDiag(),
   });
 });
 
