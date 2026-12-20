@@ -913,15 +913,48 @@ async function grabImage(url, opts) {
   } catch (e) { imgNote('err ' + e.message); return null; }
 }
 
+async function cfConf() {
+  let acc = process.env.CLOUDFLARE_ACCOUNT_ID;
+  let tok = process.env.CLOUDFLARE_API_TOKEN;
+  if (!acc) { try { acc = await getKV('cf:account_id'); } catch (e) {} }
+  if (!tok) { try { tok = await getKV('cf:api_token'); } catch (e) {} }
+  if (acc && tok) { process.env.CLOUDFLARE_ACCOUNT_ID = acc; process.env.CLOUDFLARE_API_TOKEN = tok; }
+  return { acc, tok };
+}
+
 async function imgCloudflare(p) {
-  const acc = process.env.CLOUDFLARE_ACCOUNT_ID;
-  const tok = process.env.CLOUDFLARE_API_TOKEN;
+  const { acc, tok } = await cfConf();
   if (!acc || !tok) return null;
+  const base = 'https://api.cloudflare.com/client/v4/accounts/' + acc + '/ai/run/';
+  // 1) FLUX.2 [klein] 9B — bien plus fidèle et net que FLUX.1 schnell (multipart obligatoire).
   try {
-    const r = await fetch('https://api.cloudflare.com/client/v4/accounts/' + acc + '/ai/run/@cf/black-forest-labs/flux-1-schnell', {
+    const form = new FormData();
+    form.append('prompt', p.slice(0, 1800));
+    form.append('width', '1024');
+    form.append('height', '1024');
+    const r = await fetch(base + '@cf/black-forest-labs/flux-2-klein-9b', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + tok },
+      body: form,
+      signal: AbortSignal.timeout(90000),
+    });
+    if (r.ok) {
+      const j = await r.json();
+      const b64 = j && j.result && (j.result.image || (Array.isArray(j.result.images) && j.result.images[0]));
+      if (b64) { const buf = Buffer.from(b64, 'base64'); if (looksLikeImage(buf, 'image/jpeg')) return buf; }
+      imgNote('cloudflare-flux2 empty');
+    } else {
+      const t = (await r.text().catch(() => '')).slice(0, 140);
+      imgNote('cloudflare-flux2 http ' + r.status + ' ' + t);
+      if (r.status === 401 || r.status === 403) return null;
+    }
+  } catch (e) { imgNote('cloudflare-flux2 err ' + e.message); }
+  // 2) Repli FLUX.1 [schnell].
+  try {
+    const r = await fetch(base + '@cf/black-forest-labs/flux-1-schnell', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: p.slice(0, 1800), steps: 6 }),
+      body: JSON.stringify({ prompt: p.slice(0, 1800), steps: 8 }),
       signal: AbortSignal.timeout(60000),
     });
     if (!r.ok) { imgNote('cloudflare http ' + r.status); return null; }
@@ -1146,9 +1179,9 @@ export async function generateAndSendImage(sock, jid, prompt, quoted) {
   let buf = null;
   let usedBy = '';
   const chain = [
+    ['cloudflare-flux', () => imgCloudflare(styled)],
     ['agnes-flash', () => imgAgnes(styled)],
     ['pollinations-flux', () => imgPollinationsLegacy(styled, 'flux')],
-    ['cloudflare-flux', () => imgCloudflare(styled)],
     ['pollinations-key', () => imgPollinationsPro(styled)],
     ['gemini-image', () => imgGemini(styled)],
     ['huggingface-flux', () => imgHuggingFaceFlux(styled)],
