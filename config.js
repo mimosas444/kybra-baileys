@@ -1,5 +1,5 @@
 // Identite, chaine, version et catalogue de commandes partages par Kybra.
-export const VERSION = process.env.KYBRA_VERSION || '1.5.2';
+export const VERSION = process.env.KYBRA_VERSION || '1.5.3';
 
 // Quotas quotidiens par utilisateur (remis a zero chaque jour, heure Haiti)
 export const DAILY_IMAGE_LIMIT = Number(process.env.DAILY_IMAGE_LIMIT || 10);
@@ -109,6 +109,7 @@ export const ANNOUNCE_TEXT = [
   '✦ 01 — AI VOICE ENGINE',
   '   ├─ Notes vocales générées par IA.',
   '   ├─ Voix françaises naturelles, gratuites.',
+  '   ├─ Vraies notes vocales OGG Opus (PTT).',
   '   ├─ Deux moteurs en cascade : Edge TTS puis Gemini.',
   '   └─ Nouvelle commande : /vocal',
   '',
@@ -122,10 +123,11 @@ export const ANNOUNCE_TEXT = [
   '   ├─ 10 images par jour et par utilisateur.',
   '   └─ Remise à zéro chaque minuit.',
   '',
-  '✦ 04 — AI IMAGE ENGINE V2',
-  "   ├─ Plusieurs moteurs d'image gratuits combinés.",
-  '   ├─ Nouvelle commande : /image',
-  '   └─ Génération simplifiée.',
+  '✦ 04 — AI IMAGE ENGINE V3',
+  '   ├─ FLUX.1-schnell gratuit en priorité.',
+  '   ├─ Prompts enrichis, rendu plus net et fidèle.',
+  '   ├─ Message ⏳ avec durée pendant la génération.',
+  '   └─ Nouvelle commande : /image',
   '',
   '✦ 05 — REMINDERS ENGINE',
   '   ├─ Rappels plus fiables, jamais perdus.',
@@ -149,8 +151,14 @@ export const ANNOUNCE_TEXT = [
   '   └─ Section VOCAUX ajoutée.',
   '',
   '✦ 09 — LIVE PRESENCE',
-  '   ├─ Animation « enregistrement audio… » pendant la création d’un vocal.',
-  '   └─ Présence remise à zéro après l’envoi.',
+  '   ├─ Animation « enregistrement audio… » maintenue pendant toute la création.',
+  '   ├─ Rafraîchie toutes les 3 secondes.',
+  '   └─ Présence remise à zéro juste après l’envoi.',
+  '',
+  '✦ 10 — VOICE DELIVERY FIX',
+  '   ├─ Conversion automatique en OGG Opus.',
+  '   ├─ Compatible note vocale WhatsApp (PTT).',
+  '   └─ Edge TTS prioritaire, Gemini en secours.',
   '',
   '━━━━━━━━━━━━━━━━━━━━━━━━',
   '',
