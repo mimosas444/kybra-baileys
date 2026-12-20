@@ -41,6 +41,88 @@ async function cfCreds() {
 }
 
 
+async function kvCred(envName, kvKey) {
+  let v = process.env[envName];
+  if (!v) { try { v = await getKV(kvKey); } catch (e) {} }
+  if (v) { process.env[envName] = v; return String(v); }
+  return '';
+}
+
+function dgTranscript(j) {
+  try {
+    const ch = j && j.results && j.results.channels && j.results.channels[0];
+    const alt = ch && ch.alternatives && ch.alternatives[0];
+    let text = String((alt && alt.transcript) || '').trim();
+    if (text && !/[.!?…]$/.test(text)) text += '.';
+    return text;
+  } catch (e) { return ''; }
+}
+
+// Deepgram Nova-3 : credit gratuit ~700 h, sans carte. Pas de creole dedie : mode multi fr/en.
+async function dgTranscribe(buf, mime) {
+  const key = await kvCred('DEEPGRAM_API_KEY', 'deepgram:api_key');
+  if (!key) return { skip: true };
+  const qs = new URLSearchParams({ model: 'nova-3', smart_format: 'true', punctuate: 'true', language: 'multi', mip_opt_out: 'true' });
+  qs.append('language_hint', 'fr');
+  qs.append('language_hint', 'en');
+  const r = await fetch('https://api.deepgram.com/v1/listen?' + qs.toString(), {
+    method: 'POST',
+    headers: { Authorization: 'Token ' + key, 'Content-Type': mime || 'audio/ogg' },
+    body: buf,
+    signal: AbortSignal.timeout(60000),
+  });
+  if (!r.ok) return { error: 'http ' + r.status };
+  const j = await r.json();
+  const text = dgTranscript(j);
+  if (!text) return { error: 'vide' };
+  const ch = j && j.results && j.results.channels && j.results.channels[0];
+  const lang = (j && j.results && (j.results.languages || []).join(',')) || (ch && ch.detected_language) || '';
+  return { text, lang };
+}
+
+// AssemblyAI : 185 h offertes, sans carte. Upload brut puis sondage du transcript.
+async function aaiTranscribe(buf, mime) {
+  const key = await kvCred('ASSEMBLYAI_API_KEY', 'assemblyai:api_key');
+  if (!key) return { skip: true };
+  const up = await fetch('https://api.assemblyai.com/v2/upload', {
+    method: 'POST',
+    headers: { authorization: key, 'Content-Type': 'application/octet-stream' },
+    body: buf,
+    signal: AbortSignal.timeout(60000),
+  });
+  if (!up.ok) return { error: 'upload http ' + up.status };
+  const uj = await up.json();
+  const audioUrl = uj && uj.upload_url;
+  if (!audioUrl) return { error: 'upload url absent' };
+  const cr = await fetch('https://api.assemblyai.com/v2/transcript', {
+    method: 'POST',
+    headers: { authorization: key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ audio_url: audioUrl, language_detection: true, punctuate: true }),
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!cr.ok) return { error: 'create http ' + cr.status };
+  const cj = await cr.json();
+  const id = cj && cj.id;
+  if (!id) return { error: 'id absent' };
+  const deadline = Date.now() + 75000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 2500));
+    const pr = await fetch('https://api.assemblyai.com/v2/transcript/' + encodeURIComponent(id), {
+      headers: { authorization: key },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!pr.ok) return { error: 'poll http ' + pr.status };
+    const pj = await pr.json();
+    if (pj.status === 'completed') {
+      const txt = String(pj.text || '').trim();
+      return txt ? { text: txt, lang: pj.language_code || '' } : { error: 'vide' };
+    }
+    if (pj.status === 'error') return { error: 'api ' + String(pj.error || '').slice(0, 80) };
+  }
+  return { error: 'timeout' };
+}
+
+
 function cleanSpeech(text) {
   let s = String(text || '');
   try { s = s.replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, ' '); } catch (e) {}
@@ -399,5 +481,17 @@ export async function transcribeVoice(sock, msg) {
       } else { vNote('whisper http ' + r.status + ' ovh'); }
     } catch (e) { vNote('whisper err ovh ' + e.message); }
   }
+  // 4) Deepgram Nova-3 : ~700 h de credit gratuit, sans carte
+  try {
+    const dg = await dgTranscribe(buf, mime);
+    if (dg && dg.text) { vNote('whisper ok deepgram ' + (Date.now() - t0) + 'ms' + (dg.lang ? ' ' + dg.lang : '')); return { text: dg.text, ms: Date.now() - t0, model: 'deepgram-nova3' }; }
+    if (dg && dg.error) vNote('whisper deepgram ' + dg.error);
+  } catch (e) { vNote('whisper err deepgram ' + e.message); }
+  // 5) AssemblyAI : 185 h offertes, sans carte (upload + sondage)
+  try {
+    const aa = await aaiTranscribe(buf, mime);
+    if (aa && aa.text) { vNote('whisper ok assemblyai ' + (Date.now() - t0) + 'ms' + (aa.lang ? ' ' + aa.lang : '')); return { text: aa.text, ms: Date.now() - t0, model: 'assemblyai' }; }
+    if (aa && aa.error) vNote('whisper assemblyai ' + aa.error);
+  } catch (e) { vNote('whisper err assemblyai ' + e.message); }
   return { error: 'transcription impossible' };
 }
