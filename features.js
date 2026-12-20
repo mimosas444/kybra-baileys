@@ -933,6 +933,49 @@ async function imgCloudflare(p) {
   } catch (e) { imgNote('cloudflare err ' + e.message); return null; }
 }
 
+// Gemini Nano Banana (cle Gemini deja presente dans Kybra) — essai gratuit si le projet est credite.
+async function imgGemini(p) {
+  const keys = [process.env.GEMINI_API_KEY, process.env.GEMINI_API_KEY_2].filter(Boolean);
+  if (!keys.length) return null;
+  const models = Array.from(new Set([
+    process.env.GEMINI_IMAGE_MODEL || '',
+    'gemini-nano-banana-3',
+    'gemini-nano-banana-2.1',
+    'gemini-3.1-flash-image',
+    'gemini-3.1-flash-lite-image',
+    'gemini-3-pro-image',
+  ])).filter(Boolean);
+  for (const model of models) {
+    for (const key of keys) {
+      try {
+        const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent?key=' + encodeURIComponent(key), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: p.slice(0, 1800) }] }], generationConfig: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: '1:1', imageSize: '1K' } } }),
+          signal: AbortSignal.timeout(65000),
+        });
+        if (!r.ok) {
+          const msg = await r.text().catch(() => '');
+          imgNote('gemini-image http ' + r.status + ' ' + model + ' ' + msg.slice(0, 90).replace(/\s+/g, ' '));
+          if (r.status === 404 || r.status === 400) break;
+          continue;
+        }
+        const j = await r.json();
+        const parts = ((((j.candidates || [])[0] || {}).content || {}).parts) || [];
+        for (const part of parts) {
+          const inl = part && part.inlineData;
+          if (inl && inl.data && /^image\//i.test(inl.mimeType || 'image/png')) {
+            const b = Buffer.from(inl.data, 'base64');
+            if (looksLikeImage(b, inl.mimeType || 'image/png')) return b;
+          }
+        }
+        imgNote('gemini-image vide ' + model);
+      } catch (e) { imgNote('gemini-image err ' + e.message); }
+    }
+  }
+  return null;
+}
+
 // Agnes AI Image Flash : modele image gratuit permanent (cle AGNES_API_KEY).
 async function imgAgnes(p) {
   let key = process.env.AGNES_API_KEY || process.env.AGNES_AI_API_KEY;
@@ -1068,7 +1111,7 @@ async function imgHordeFlux(p) {
     const j = await r.json();
     const id = j && j.id;
     if (!id) { imgNote('horde-flux no id'); return null; }
-    const deadline = Date.now() + 75000;
+    const deadline = Date.now() + 45000;
     let done = false;
     while (Date.now() < deadline) {
       await sleep(4000);
@@ -1104,12 +1147,12 @@ export async function generateAndSendImage(sock, jid, prompt, quoted) {
   let usedBy = '';
   const chain = [
     ['agnes-flash', () => imgAgnes(styled)],
-    ['huggingface-flux', () => imgHuggingFaceFlux(styled)],
+    ['gemini-image', () => imgGemini(styled)],
     ['cloudflare-flux', () => imgCloudflare(styled)],
     ['pollinations-key', () => imgPollinationsPro(styled)],
-    ['ovh-sdxl', () => imgOvh(p)],
+    ['huggingface-flux', () => imgHuggingFaceFlux(styled)],
     ['ai-horde-flux', () => imgHordeFlux(styled)],
-    ['ai-horde', () => imgHorde(styled)],
+    ['ovh-sdxl', () => imgOvh(p)],
   ];
   for (const [name, fn] of chain) {
     try {
