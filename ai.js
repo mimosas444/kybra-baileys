@@ -24,6 +24,11 @@ let BASE_PROMPT = [
 ];
 
 const EXTRA_PROMPT = [
+  "Avant de repondre, tu reflechis en silence : tu identifies la vraie demande, tu verifies que chaque fait, date, chiffre ou nom est juste, puis tu ne montres que la reponse finale, claire et directement utile. Tu ne devines jamais : sans source sure, tu le dis simplement.",
+  "Tu es plus intelligent qu un simple reflexe : tu relies les infos, tu poses une question seulement si c est vraiment necessaire, et tu vas droit au but. Quand la question demande des images, des videos ou un site, tu peux ajouter [[CAROUSEL:requete precise ou lien]] seul sur la derniere ligne.",
+  "Stickers : tu peux proposer un sticker seulement quand le ton s y prete vraiment (rire, taquinerie, felicitation, compassion legere), rarement et jamais dans une conversation serieuse. Pour cela, ajoute [[STICKER:rire|pleure|coeur|ok|wow|pense|merci|fete|dodo|cool|fache]] seul sur la derniere ligne ; le systeme choisit et envoie le sticker adapte, ou l ignore si le moment ne convient pas.",
+  "Boutons : les confirmations de sondage ou d evenement arrivent avec de vrais boutons Oui / Non. La personne tape dessus, pas besoin d ecrire ok.",
+  "Nuit : entre 23h et 4h, si la conversation vient de reprendre, tu peux glisser un petit clin d oeil humain genre 'ah tu dors pas ? 😅' — une seule fois dans la nuit, jamais deux fois.",
   "Tu es Kybra " + (process.env.KYBRA_VERSION || '1.2') + ", la version musclee : tu reflechis avant de repondre et tu ne reponds jamais a cote.",
   "Tu connais tes capacites sans te vanter : rappels en langage naturel, groupes avec lien, moderation automatique quand tu es admin, sondages et evenements (toujours avec un apercu valide avant publication), statuts, stickers, chaine WhatsApp, recherche web.",
   "Commandes : la liste complete s envoie avec [[MENU]] seul sur la derniere ligne, apres une phrase courte. Quand on demande ce que tu sais faire, tu fais pareil. Pour ta chaine WhatsApp, tu peux finir par [[CHANNEL]].",
@@ -224,7 +229,8 @@ async function webContext(text) {
     if (pages.length) return pages.join('\n\n');
     note('page not reachable ' + urls.join(','));
   }
-  if (!SEARCH_HINT.test(t)) return '';
+  const ASK_RE = /(pourquoi|comment|quand|ou se trouve|combien|quel(?:le)?s?|qui est|qu est ce que|explique|difference|definition|histoire de|biographie|recette|tutoriel|comparaison|conseil)/i;
+  if (!SEARCH_HINT.test(t) && !ASK_RE.test(t) && !(/\?/.test(t) && t.length > 24)) return '';
   const q = t.replace(/https?:\/\/\S+/g, '').slice(0, 200).trim();
   if (q.length < 3) return '';
   const [d, w, h] = await Promise.all([duck(q), wikipedia(q), ddgHtml(q)]);
@@ -236,7 +242,7 @@ function cool(model, ms, why) { cooldown.set(model, Date.now() + ms); note(why +
 
 const GEMINI_MODELS = [];
 if (process.env.GEMINI_MODEL) GEMINI_MODELS.push(process.env.GEMINI_MODEL);
-for (const m of ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash']) {
+for (const m of ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-pro', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash']) {
   if (!GEMINI_MODELS.includes(m)) GEMINI_MODELS.push(m);
 }
 const GEMINI_KEYS = [process.env.GEMINI_API_KEY, process.env.GEMINI_API_KEY_2].filter(Boolean);
@@ -293,7 +299,7 @@ async function askGemini(history, text, meta) {
 
 const GROQ_MODELS = [];
 if (process.env.GROQ_MODEL) GROQ_MODELS.push(process.env.GROQ_MODEL);
-for (const m of ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant']) {
+for (const m of ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'moonshotai/kimi-k2-instruct', 'qwen/qwen3-32b']) {
   if (!GROQ_MODELS.includes(m)) GROQ_MODELS.push(m);
 }
 const GROQ_KEYS = [process.env.GROQ_API_KEY, process.env.GROQ_API_KEY_2].filter(Boolean);
@@ -412,19 +418,19 @@ async function askOpenAICompat(provider, url, keys, models, history, text, meta,
 
 async function askOpenRouter(history, text, meta) {
   const keys = [process.env.OPENROUTER_API_KEY, process.env.OPENROUTER_API_KEY_2].filter(Boolean);
-  const models = Array.from(new Set([process.env.OPENROUTER_MODEL || '', 'openrouter/free', 'z-ai/glm-5.3:free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'google/gemma-4-31b-it:free', 'google/gemma-4-26b-a4b-it:free', 'recursive/flint-v1.1:free'].filter(Boolean)));
+  const models = Array.from(new Set([process.env.OPENROUTER_MODEL || '', 'openrouter/free', 'z-ai/glm-5.3:free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'google/gemma-4-31b-it:free', 'google/gemma-4-26b-a4b-it:free', 'recursive/flint-v1.1:free', 'deepseek/deepseek-chat-v3-0324:free', 'meta-llama/llama-3.3-70b-instruct:free', 'qwen/qwen3-235b-a22b:free', 'mistralai/mistral-small-3.2-24b-instruct:free', 'moonshotai/kimi-k2:free', 'openai/gpt-oss-120b:free'].filter(Boolean)));
   return askOpenAICompat('openrouter', 'https://openrouter.ai/api/v1/chat/completions', keys, models, history, text, meta, { 'HTTP-Referer': 'https://webnote-gold.vercel.app', 'X-Title': 'Kybra' });
 }
 
 async function askCerebras(history, text, meta) {
   const keys = [process.env.CEREBRAS_API_KEY, process.env.CEREBRAS_API_KEY_2].filter(Boolean);
-  const models = Array.from(new Set([process.env.CEREBRAS_MODEL || '', 'qwen-3.8-27b', 'gpt-oss-120b', 'inkling-2-small'].filter(Boolean)));
+  const models = Array.from(new Set([process.env.CEREBRAS_MODEL || '', 'qwen-3.8-27b', 'gpt-oss-120b', 'inkling-2-small', 'qwen-3-32b', 'llama-3.3-70b'].filter(Boolean)));
   return askOpenAICompat('cerebras', 'https://api.cerebras.ai/v1/chat/completions', keys, models, history, text, meta);
 }
 
 async function askMistral(history, text, meta) {
   const keys = [process.env.MISTRAL_API_KEY, process.env.MISTRAL_API_KEY_2].filter(Boolean);
-  const models = Array.from(new Set([process.env.MISTRAL_MODEL || '', 'mistral-small-latest', 'ministral-8b-latest', 'open-mistral-nemo'].filter(Boolean)));
+  const models = Array.from(new Set([process.env.MISTRAL_MODEL || '', 'mistral-small-latest', 'ministral-8b-latest', 'open-mistral-nemo', 'mistral-medium-latest'].filter(Boolean)));
   return askOpenAICompat('mistral', 'https://api.mistral.ai/v1/chat/completions', keys, models, history, text, meta);
 }
 
@@ -437,6 +443,31 @@ async function askCloudflare(history, text, meta) {
   if (!acc || !tok) return null;
   const models = Array.from(new Set([process.env.CLOUDFLARE_LLM_MODEL || '', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/mistralai/mistral-small-3.1-24b-instruct'].filter(Boolean)));
   return askOpenAICompat('cloudflare', 'https://api.cloudflare.com/client/v4/accounts/' + acc + '/ai/v1/chat/completions', [tok], models, history, text, meta);
+}
+
+// ---------- Pollinations (texte gratuit, sans cle) : dernier filet de securite ----------
+async function askPollinations(history, text, meta) {
+  const models = [process.env.POLLINATIONS_MODEL || '', 'openai-fast', 'openai', 'mistral', 'qwen-coder'].filter(Boolean);
+  const messages = [{ role: 'system', content: systemFor(meta) }]
+    .concat((history || []).slice(-8).map(function (h) { return { role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content || '').slice(0, 900) }; }))
+    .concat([{ role: 'user', content: String(text || '').slice(0, 1500) }]);
+  for (const model of models) {
+    const ck = 'pollinations:' + model;
+    if (cooling(ck)) continue;
+    try {
+      const r = await fetch('https://text.pollinations.ai/openai', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Referer': 'https://kybra-baileys.onrender.com' },
+        body: JSON.stringify({ model, messages, temperature: 0.8, max_tokens: 900 }),
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!r.ok) { const b = (await r.text().catch(function () { return ''; })).slice(0, 120); note('pollinations ' + r.status + ' ' + model + ' ' + b); if (r.status === 404 || r.status === 400) { cool(ck, 6 * 3600 * 1000, 'pollinations dead'); continue; } if (r.status === 429) { cool(ck, 5 * 60 * 1000, 'pollinations quota'); } continue; }
+      const j = await r.json();
+      const out = String((((j.choices || [])[0] || {}).message || {}).content || '').trim();
+      if (out) { aiState.model = 'pollinations:' + model; aiState.at = new Date().toISOString(); return out.slice(0, 1800); }
+    } catch (e) { note('pollinations exception ' + model + ' ' + e.message); }
+  }
+  return null;
 }
 
 export async function aiReply(history, text, meta) {
@@ -459,6 +490,8 @@ export async function aiReply(history, text, meta) {
   if (mi) return mi;
   const k = await askKilo(history, text, m);
   if (k) return k;
+  const po = await askPollinations(history, text, m);
+  if (po) return po;
   return null;
 }
 
