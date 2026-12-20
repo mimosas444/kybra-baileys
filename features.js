@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { downloadMediaMessage } from 'baileys';
-import { listTasks, saveTask, removeTask, getUsage, bumpUsage } from './store.js';
+import { listTasks, saveTask, removeTask, getUsage, bumpUsage, getKV } from './store.js';
 import {
   MENU_TEXT, ANNOUNCE_TEXT, OWNER_NAME, OWNER_PHONE, OWNER_PHONES, CHANNEL_URL, CHANNEL_JID,
   TZ_OFFSET_H, INSULT_WORDS, LINK_WORDS, VERSION, WEBNOTE_URL, CREATOR_TITLE, DEFAULT_RULES, DAILY_IMAGE_LIMIT,
@@ -935,7 +935,8 @@ async function imgCloudflare(p) {
 
 // Agnes AI Image Flash : modele image gratuit permanent (cle AGNES_API_KEY).
 async function imgAgnes(p) {
-  const key = process.env.AGNES_API_KEY || process.env.AGNES_AI_API_KEY;
+  let key = process.env.AGNES_API_KEY || process.env.AGNES_AI_API_KEY;
+  if (!key) { try { key = await getKV('img:agnes_key'); } catch (e) {} }
   if (!key) return null;
   try {
     const r = await fetch('https://apihub.agnes-ai.com/v1/images/generations', {
