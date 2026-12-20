@@ -8,7 +8,7 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
 } from 'baileys';
-import { aiReply, aiFacts, aiErrors, aiState } from './ai.js';
+import { aiReply, aiFacts, aiErrors, aiState, respectGuard } from './ai.js';
 import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV, getUsage, bumpUsage } from './store.js';
 import {
   handleCommand, moderateGroup, startFeatures, botAdmin, moderationOff, confirmPending, hasPending,
@@ -492,6 +492,14 @@ async function handleMessage(msg, opts) {
     }
   } catch (e) { note('command failed ' + e.message); }
 
+  // ---------- barème de respect : silence radio après 4-5 insultes ----------
+  const respectKey = jid + '|' + idOf(senderPn || sender);
+  const respect = respectGuard({ respectKey, isGroup }, text);
+  if (respect && respect.silenced) {
+    note('respect silence ' + respectKey + ' ' + respect.remainingMin + 'min');
+    return;
+  }
+
   // ---------- quota quotidien de tokens IA par utilisateur ----------
   const dayKey = new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10);
   try {
@@ -528,6 +536,8 @@ async function handleMessage(msg, opts) {
       version: VERSION,
       firstContact: !history || !history.length,
       delayedMinutes: delayMs >= APOLOGY_MIN_MS ? Math.round(delayMs / 60000) : 0,
+      respectKey,
+      respect,
     };
     let reply = await aiReply(history, text, meta);
     if (!reply) {
