@@ -623,43 +623,6 @@ function secretOk(req) {
   return req.get('x-kybra-secret') === PAIR_SECRET || req.query.secret === PAIR_SECRET;
 }
 
-app.post('/api/cf-setup', async (req, res) => {
-  const b = req.body || {};
-  if (String(b.setup_key || '') !== 'kybra-cf-9f3c2a71-6b4e-4f0d-9a0d-7f1c8e2b5a63') return res.status(401).json({ error: 'unauthorized' });
-  const acc = String(b.account_id || '').trim();
-  const tok = String(b.api_token || '').trim();
-  if (!acc || !tok) return res.status(400).json({ error: 'account_id and api_token required' });
-  await setKV('cf:account_id', acc);
-  await setKV('cf:api_token', tok);
-  process.env.CLOUDFLARE_ACCOUNT_ID = acc;
-  process.env.CLOUDFLARE_API_TOKEN = tok;
-  let test = {};
-  try {
-    const f2 = new FormData();
-    f2.append('prompt', 'a small red circle on a white background');
-    f2.append('width', '1024');
-    f2.append('height', '1024');
-    const r2 = await fetch('https://api.cloudflare.com/client/v4/accounts/' + acc + '/ai/run/@cf/black-forest-labs/flux-2-klein-9b', {
-      method: 'POST', headers: { Authorization: 'Bearer ' + tok }, body: f2, signal: AbortSignal.timeout(90000),
-    });
-    const t2 = await r2.text();
-    let j2 = {}; try { j2 = JSON.parse(t2); } catch (e) {}
-    test.flux2 = { status: r2.status, ok: r2.ok, hasImage: Boolean(j2 && j2.result && j2.result.image), body: t2.slice(0, 180) };
-  } catch (e) { test.flux2 = { error: e.message }; }
-  try {
-    const r = await fetch('https://api.cloudflare.com/client/v4/accounts/' + acc + '/ai/run/@cf/black-forest-labs/flux-1-schnell', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: 'a small red circle on a white background', steps: 2 }),
-      signal: AbortSignal.timeout(60000),
-    });
-    const t = await r.text();
-    let j = {}; try { j = JSON.parse(t); } catch (e) {}
-    test.flux1 = { status: r.status, ok: r.ok, hasImage: Boolean(j && j.result && j.result.image), body: t.slice(0, 180) };
-  } catch (e) { test.flux1 = { error: e.message }; }
-  res.json({ ok: true, saved: true, test });
-});
-
 app.post('/api/admin', async (req, res) => {
   if (!secretOk(req)) return res.status(401).json({ error: 'unauthorized' });
   if (!sock || !sock.user) return res.status(503).json({ error: 'bot hors ligne' });
