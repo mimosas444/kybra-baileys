@@ -22,7 +22,7 @@ const PORT = process.env.PORT || 3000;
 const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
 const PHONE = (process.env.WA_PHONE || '').replace(/\D/g, '');
 const PAIR_SECRET = process.env.PAIR_SECRET || '';
-const EMOJIS = ['🔥', '👌', '😄', '💯', '🙌', '✨', '👀'];
+const EMOJIS = ['ð¥', 'ð', 'ð', 'ð¯', 'ð', 'â¨', 'ð'];
 const idOf = (j) => String(j || '').split('@')[0].split(':')[0];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -42,13 +42,19 @@ let heartbeatTimer = null;
 const APOLOGY_MIN_MS = 2 * 60 * 1000;
 const CATCHUP_MAX_MS = 72 * 3600 * 1000;
 const APOLOGY_LINES = [
-  'Désolé pour le petit contretemps 🙏',
-  'Pardon pour le petit retard 🙏',
-  'Oups, désolé pour le contretemps 🙏',
-  'Désolé, j ai mis un peu de temps à répondre 🙏',
+  'DÃ©solÃ© pour le petit contretemps ð',
+  'Pardon pour le petit retard ð',
+  'Oups, dÃ©solÃ© pour le contretemps ð',
+  'DÃ©solÃ©, j ai mis un peu de temps Ã  rÃ©pondre ð',
 ];
 
 const recent = [];
+const inbound = [];
+const waLogs = [];
+function pushInbound(m) {
+  inbound.push(new Date().toISOString() + ' ' + m);
+  if (inbound.length > 80) inbound.shift();
+}
 let sock = null;
 let lastQr = null;
 let starting = false;
@@ -112,7 +118,13 @@ async function start() {
     sock = makeWASocket({
       version,
       auth: state,
-      logger: pino({ level: 'silent' }),
+      logger: pino({ level: 'warn' }, { write(chunk) {
+        try {
+          const j = JSON.parse(String(chunk));
+          const m = String(j.msg || '') + (j.err && j.err.message ? ' | ' + j.err.message : '');
+          if (m) { waLogs.push(new Date().toISOString() + ' ' + m.slice(0, 300)); if (waLogs.length > 60) waLogs.shift(); }
+        } catch (e) {}
+      } }),
       printQRInTerminal: false,
       markOnlineOnConnect: false,
       browser: ['Kybra', 'Chrome', '1.0.0'],
@@ -209,7 +221,7 @@ async function start() {
     sock.ev.on('groups.upsert', async (groups) => {
       for (const g of groups || []) {
         try {
-          await sock.sendMessage(g.id, { text: 'Salut 👋 Kybra au rapport. Ajoutez-moi admin et je gere le groupe. Tapez `/menu` pour mes commandes.' });
+          await sock.sendMessage(g.id, { text: 'Salut ð Kybra au rapport. Ajoutez-moi admin et je gere le groupe. Tapez `/menu` pour mes commandes.' });
           groupIntro.push(g.id);
           note('group intro ' + g.id);
         } catch (e) { note('group intro failed ' + e.message); }
@@ -217,22 +229,28 @@ async function start() {
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
-      if (type !== 'notify' && type !== 'append') return;
+      if (type !== 'notify' && type !== 'append') {
+        pushInbound('ignored upsert type=' + type + ' n=' + ((messages || []).length));
+        return;
+      }
       const nowMs = Date.now();
       const floor = Math.max(nowMs - CATCHUP_MAX_MS, (lastSeenAt || nowMs - 180000) - 30000);
       for (const msg of messages) {
         const ts = Number(msg.messageTimestamp || 0) * 1000;
         const jid = (msg.key && msg.key.remoteJid) || '';
+        const id = msg.key && msg.key.id;
+        const shape = Object.keys(msg.message || {});
+        const preview = extractText(msg).slice(0, 40);
+        pushInbound(type + ' ' + jid + ' ' + (id || '-') + ' ts=' + (ts ? new Date(ts).toISOString() : '-') + ' fromMe=' + Boolean(msg.key && msg.key.fromMe) + ' text=' + JSON.stringify(preview) + ' shape=' + shape.join(','));
         if (type === 'append') {
-          if (!ts || ts < floor) continue;
+          if (!ts || ts < floor) { pushInbound('  skip: append too old, floor=' + new Date(floor).toISOString()); continue; }
           if (jid.endsWith('@g.us')) {
             const t = extractText(msg);
-            if (!/kybra/i.test(t) && !/^\//.test(t)) continue;
+            if (!/kybra/i.test(t) && !/^\//.test(t)) { pushInbound('  skip: append group not called'); continue; }
           }
         }
-        const id = msg.key && msg.key.id;
         if (id) {
-          if (handledIds.has(id)) continue;
+          if (handledIds.has(id)) { pushInbound('  skip: duplicate id'); continue; }
           handledIds.add(id);
           if (handledIds.size > 4000) {
             const it = handledIds.values();
@@ -248,6 +266,7 @@ async function start() {
           }
         } catch (e) {
           if (id) handledIds.delete(id);
+          pushInbound('  error: ' + e.message);
           console.error('message error', e.message);
         }
       }
@@ -286,8 +305,24 @@ function extractQuoted(msg) {
   return { text: String(t).slice(0, 700), author };
 }
 
+function unwrapMessage(m) {
+  let cur = m || {};
+  for (let i = 0; i < 4; i++) {
+    const inner =
+      (cur.ephemeralMessage && cur.ephemeralMessage.message) ||
+      (cur.viewOnceMessage && cur.viewOnceMessage.message) ||
+      (cur.viewOnceMessageV2 && cur.viewOnceMessageV2.message) ||
+      (cur.viewOnceMessageV2Extension && cur.viewOnceMessageV2Extension.message) ||
+      (cur.documentWithCaptionMessage && cur.documentWithCaptionMessage.message) ||
+      (cur.editedMessage && cur.editedMessage.message);
+    if (!inner) break;
+    cur = inner;
+  }
+  return cur;
+}
+
 function extractText(msg) {
-  const m = msg.message || {};
+  const m = unwrapMessage(msg.message || {});
   return (
     m.conversation ||
     (m.extendedTextMessage && m.extendedTextMessage.text) ||
@@ -367,7 +402,7 @@ async function handleMessage(msg, opts) {
     return;
   }
 
-  if (msg.key.fromMe) return;
+  if (msg.key.fromMe) { pushInbound('  drop: fromMe ' + jid); return; }
 
   const isGroup = jid.endsWith('@g.us');
   const u = (sock && sock.user) || {};
@@ -386,7 +421,7 @@ async function handleMessage(msg, opts) {
     if (!text) return;
   }
 
-  if (!text) return;
+  if (!text) { pushInbound('  drop: no text ' + jid + ' shape=' + Object.keys(msg.message || {}).join(',')); return; }
 
   if (isGroup) rememberMessage(jid, msg, text, senderPn || sender);
 
@@ -424,8 +459,9 @@ async function handleMessage(msg, opts) {
   } catch (e) { note('command failed ' + e.message); }
 
   const now = Date.now();
-  if (now - (lastReply.get(jid) || 0) < 2000) return;
+  const sinceLast = now - (lastReply.get(jid) || 0);
   lastReply.set(jid, now);
+  if (sinceLast < 2000) pushInbound('  burst ' + sinceLast + 'ms after previous, answering anyway');
 
   try {
     try { await sock.readMessages([msg.key]); } catch (e) { note('read receipt failed ' + e.message); }
@@ -469,7 +505,7 @@ async function handleMessage(msg, opts) {
         if (attempt < retryDelays.length) {
           setTimeout(tryAgain, retryDelays[attempt]);
         } else {
-          await sock.sendMessage(jid, { text: 'Je suis un peu chargé là 🙏 Réessaie dans une minute.' }, isGroup ? { quoted: msg } : undefined).catch(() => {});
+          await sock.sendMessage(jid, { text: 'Je suis un peu chargÃ© lÃ  ð RÃ©essaie dans une minute.' }, isGroup ? { quoted: msg } : undefined).catch(() => {});
           note('ai null after retry ' + jid);
         }
       };
@@ -500,7 +536,7 @@ async function handleMessage(msg, opts) {
     if (tokens.menu) await handleCommand({ sock, msg, jid, isGroup, text: '/menu', sender, senderPn, pushName }).catch(() => {});
     if (tokens.image) await generateAndSendImage(sock, jid, tokens.image, isGroup ? msg : null).catch(() => false);
     if (tokens.channel) await sock.sendMessage(jid, {
-      text: '📣 Ma chaine : https://whatsapp.com/channel/0029VbEqmgRKmCPPk7HNz332',
+      text: 'ð£ Ma chaine : https://whatsapp.com/channel/0029VbEqmgRKmCPPk7HNz332',
     }, isGroup ? { quoted: msg } : undefined).catch(() => {});
     if (!isGroup && Math.random() < 0.15) await reactTo(jid, msg.key, pick(EMOJIS));
     note('replied ' + jid + ' ' + reply.length);
@@ -598,6 +634,8 @@ app.get('/diag', (req, res) => {
     groupIntro: groupIntro.length,
     features: featureStats,
     recent,
+    inbound: inbound.slice(-40),
+    waLogs: waLogs.slice(-30),
     uptime: Math.round(process.uptime()),
   });
 });
@@ -631,6 +669,8 @@ app.get('/debug', async (req, res) => {
     features: featureStats,
     admins,
     notes: recent.slice(-20),
+    inbound: inbound.slice(-40),
+    waLogs: waLogs.slice(-30),
   });
 });
 
