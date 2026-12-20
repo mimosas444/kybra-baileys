@@ -10,10 +10,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
-      - name: Ping every 9 minutes for about 6 hours
+      - name: Ping both Kybra URLs every 9 minutes for about 6 hours
         run: |
           for i in $(seq 1 38); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' -m 60 https://tct-0-0-0-8oi6.onrender.com/health || true)
-            echo "$(date -u) ping $i -> $code"
+            for url in https://kybra-baileys.onrender.com/health https://tct-0-0-0-8oi6.onrender.com/health; do
+              code=$(curl -s -o /dev/null -w '%{http_code}' -m 60 "$url" || true)
+              echo "$(date -u) ping $i $url -> $code"
+            done
             sleep 540
           done
