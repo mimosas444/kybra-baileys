@@ -630,6 +630,17 @@ app.post('/api/admin', async (req, res) => {
   const action = String(body.action || '').trim();
   try {
     if (action === 'ping') return res.json({ ok: true, version: VERSION, user: sock.user.id });
+    if (action === 'set_image_engine') {
+      const key = String(body.key || '').trim();
+      if (!key || key.length < 20) return res.status(400).json({ error: 'cle invalide' });
+      await setKV('img:agnes_key', key);
+      process.env.AGNES_API_KEY = key;
+      return res.json({ ok: true, saved: true, engine: 'agnes' });
+    }
+    if (action === 'image_engine_status') {
+      const key = process.env.AGNES_API_KEY || (await getKV('img:agnes_key').catch(() => null));
+      return res.json({ ok: true, configured: Boolean(key) });
+    }
     if (action === 'groups') {
       const all = await sock.groupFetchAllParticipating();
       const list = Object.values(all || {}).map((g) => ({ id: g.id, name: g.subject, members: (g.participants || []).length }));
