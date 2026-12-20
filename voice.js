@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { downloadMediaMessage } from 'baileys';
 import { DAILY_VOICE_LIMIT, TZ_OFFSET_H } from './config.js';
-import { getUsage, bumpUsage } from './store.js';
+import { getUsage, bumpUsage, getKV } from './store.js';
 
 const { EdgeTTS } = edgeTtsPkg;
 
@@ -31,6 +31,15 @@ const GEMINI_TTS_MODELS = Array.from(new Set([
 ].filter(Boolean)));
 const GROQ_KEYS = [process.env.GROQ_API_KEY, process.env.GROQ_API_KEY_2].filter(Boolean);
 const WHISPER_MODELS = ['whisper-large-v3-turbo', 'whisper-large-v3'];
+async function cfCreds() {
+  let acc = process.env.CLOUDFLARE_ACCOUNT_ID;
+  let tok = process.env.CLOUDFLARE_API_TOKEN;
+  if (!acc) { try { acc = await getKV('cf:account_id'); } catch (e) {} }
+  if (!tok) { try { tok = await getKV('cf:api_token'); } catch (e) {} }
+  if (acc && tok) { process.env.CLOUDFLARE_ACCOUNT_ID = acc; process.env.CLOUDFLARE_API_TOKEN = tok; }
+  return { acc, tok };
+}
+
 
 function cleanSpeech(text) {
   let s = String(text || '');
@@ -310,7 +319,6 @@ function unwrapVoice(msg) {
 
 export async function transcribeVoice(sock, msg) {
   const t0 = Date.now();
-  if (!GROQ_KEYS.length) { vNote('whisper : aucune cle Groq'); return { error: 'no groq key' }; }
   const inner = unwrapVoice(msg);
   const am = (inner && inner.audioMessage) || {};
   const dur = Number(am.seconds) || 0;
@@ -322,6 +330,8 @@ export async function transcribeVoice(sock, msg) {
   if (!buf || buf.length < 100) return { error: 'audio vide' };
   if (buf.length > 24 * 1024 * 1024) return { error: 'vocal trop lourd' };
   const mime = String(am.mimetype || 'audio/ogg');
+  const prompt = "Conversation WhatsApp en francais, creole haitien ou anglais. Kybra, Kenny, WebNote, rappel.";
+  // 1) Groq Whisper (tres rapide, quota gratuit par jour)
   for (const model of WHISPER_MODELS) {
     for (const key of GROQ_KEYS) {
       try {
@@ -330,7 +340,7 @@ export async function transcribeVoice(sock, msg) {
         form.append('model', model);
         form.append('response_format', 'json');
         form.append('temperature', '0');
-        form.append('prompt', "Conversation WhatsApp en francais, creole haitien ou anglais. Kybra, Kenny, WebNote, rappel.");
+        form.append('prompt', prompt);
         const r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + key },
@@ -347,6 +357,47 @@ export async function transcribeVoice(sock, msg) {
         if (text) { vNote('whisper ok ' + model + ' ' + (Date.now() - t0) + 'ms'); return { text, ms: Date.now() - t0, model }; }
       } catch (e) { vNote('whisper err ' + e.message); }
     }
+  }
+  // 2) Cloudflare Workers AI Whisper : ~214 minutes/jour avec le quota gratuit de neurones
+  try {
+    const { acc, tok } = await cfCreds();
+    if (acc && tok) {
+      const r = await fetch('https://api.cloudflare.com/client/v4/accounts/' + acc + '/ai/run/@cf/openai/whisper-large-v3-turbo', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ audio: buf.toString('base64'), task: 'transcribe', initial_prompt: prompt, vad_filter: true }),
+        signal: AbortSignal.timeout(60000),
+      });
+      if (r.ok) {
+        const j = await r.json();
+        const text = String((j && j.result && j.result.text) || '').trim();
+        if (text) { vNote('whisper ok cloudflare ' + (Date.now() - t0) + 'ms'); return { text, ms: Date.now() - t0, model: 'cloudflare-whisper' }; }
+        vNote('whisper cloudflare vide');
+      } else { vNote('whisper http ' + r.status + ' cloudflare'); }
+    }
+  } catch (e) { vNote('whisper err cloudflare ' + e.message); }
+  // 3) OVH AI Endpoints Whisper : anonyme, 2 requetes/min, 10 Mo et 60 s max
+  if (buf.length <= 10 * 1024 * 1024 && (!dur || dur <= 60)) {
+    try {
+      const form = new FormData();
+      form.append('file', new Blob([buf], { type: mime }), 'vocal.ogg');
+      form.append('model', 'whisper-large-v3');
+      form.append('temperature', '0');
+      form.append('response_format', 'json');
+      form.append('prompt', prompt);
+      const r = await fetch('https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { accept: 'application/json' },
+        body: form,
+        signal: AbortSignal.timeout(45000),
+      });
+      if (r.ok) {
+        const j = await r.json();
+        const text = String((j && j.text) || '').trim();
+        if (text) { vNote('whisper ok ovh ' + (Date.now() - t0) + 'ms'); return { text, ms: Date.now() - t0, model: 'ovh-whisper' }; }
+        vNote('whisper ovh vide');
+      } else { vNote('whisper http ' + r.status + ' ovh'); }
+    } catch (e) { vNote('whisper err ovh ' + e.message); }
   }
   return { error: 'transcription impossible' };
 }
