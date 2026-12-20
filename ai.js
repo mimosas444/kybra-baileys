@@ -373,7 +373,7 @@ async function askCloudflare(history, text, meta) {
   if (!tok) { try { tok = await getKV('cf:api_token'); } catch (e) {} }
   if (acc && tok) { process.env.CLOUDFLARE_ACCOUNT_ID = acc; process.env.CLOUDFLARE_API_TOKEN = tok; }
   if (!acc || !tok) return null;
-  const models = Array.from(new Set([process.env.CLOUDFLARE_LLM_MODEL || '', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/qwen/qwen3-30b-a3b-fp8'].filter(Boolean)));
+  const models = Array.from(new Set([process.env.CLOUDFLARE_LLM_MODEL || '', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/mistralai/mistral-small-3.1-24b-instruct'].filter(Boolean)));
   return askOpenAICompat('cloudflare', 'https://api.cloudflare.com/client/v4/accounts/' + acc + '/ai/v1/chat/completions', [tok], models, history, text, meta);
 }
 
