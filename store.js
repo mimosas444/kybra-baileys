@@ -188,13 +188,13 @@ export async function setKV(key, value) {
   } catch (e) { console.error('setKV failed', e.message); }
 }
 
-// --- quotas quotidiens par utilisateur (images, tokens) ---
+// --- quotas quotidiens par utilisateur (images, tokens, notes vocales) ---
 export async function getUsage(day, id) {
   try {
     const v = await getKV('usage:' + day + ':' + id);
-    if (v && typeof v === 'object') return { tokens: Number(v.tokens) || 0, images: Number(v.images) || 0 };
+    if (v && typeof v === 'object') return { tokens: Number(v.tokens) || 0, images: Number(v.images) || 0, voices: Number(v.voices) || 0 };
   } catch (e) {}
-  return { tokens: 0, images: 0 };
+  return { tokens: 0, images: 0, voices: 0 };
 }
 
 export async function bumpUsage(day, id, field, n) {
