@@ -1,9 +1,10 @@
 // Identite, chaine, version et catalogue de commandes partages par Kybra.
-export const VERSION = process.env.KYBRA_VERSION || '1.4.0';
+export const VERSION = process.env.KYBRA_VERSION || '1.5.0';
 
 // Quotas quotidiens par utilisateur (remis a zero chaque jour, heure Haiti)
 export const DAILY_IMAGE_LIMIT = Number(process.env.DAILY_IMAGE_LIMIT || 10);
 export const DAILY_TOKEN_LIMIT = Number(process.env.DAILY_TOKEN_LIMIT || 100000);
+export const DAILY_VOICE_LIMIT = Number(process.env.DAILY_VOICE_LIMIT || 30);
 
 export const OWNER_NAME = process.env.OWNER_NAME || 'Kenny';
 export const OWNER_PHONE = (process.env.OWNER_PHONE || '50935196415').replace(/\D/g, '');
@@ -82,6 +83,12 @@ export const MENU_TEXT = [
   'Ã¢ÂÂ¢ `/lien` Ã¢ÂÂ lien d invitation',
   'Ã¢ÂÂ¢ `/infos` Ã¢ÂÂ infos du groupe',
   '',
+  '',
+  '*🎙️ VOCAUX*',
+  '• `/vocal ton texte` — je le dis en note vocale',
+  '• « réponds-moi en vocal » — je lis ma réponse',
+  '• envoie-moi un vocal — je l écoute et je réponds',
+  '_Jusqu à 30 notes vocales par jour._',
   '_Tape `/` seul pour revoir cette liste._',
 ].join('\n');
 
@@ -99,37 +106,37 @@ export const ANNOUNCE_TEXT = [
   '',
   '━━━━━━━━━━━━━━━━━━━━━━━━',
   '',
-  '✦ 01 — AI IMAGE ENGINE V2',
-  "   ├─ Plusieurs moteurs d'image gratuits combinés.",
-  '   ├─ Nouvelle commande : /image',
-  '   ├─ 10 images par jour et par utilisateur.',
-  '   └─ Génération simplifiée.',
+  '✦ 01 — AI VOICE ENGINE',
+  '   ├─ Notes vocales générées par IA.',
+  '   ├─ Voix françaises naturelles, gratuites.',
+  '   ├─ Deux moteurs en cascade : Edge TTS puis Gemini.',
+  '   └─ Nouvelle commande : /vocal',
   '',
-  '✦ 02 — REMINDERS ENGINE',
-  '   ├─ Rappels plus fiables, jamais perdus.',
-  '   ├─ Reprise automatique en cas d\'échec.',
-  '   └─ Langage naturel : français, créole, anglais.',
+  '✦ 02 — VOICE READER',
+  '   ├─ Les notes vocales reçues sont transcrites.',
+  '   ├─ Transcription gratuite, en français, créole ou anglais.',
+  '   └─ Réponse possible en note vocale.',
   '',
   '✦ 03 — SMART QUOTA',
-  '   ├─ Quota quotidien de tokens par utilisateur.',
-  '   ├─ Images : 10 par jour.',
+  '   ├─ 30 notes vocales par jour et par utilisateur.',
+  '   ├─ 10 images par jour et par utilisateur.',
   '   └─ Remise à zéro chaque minuit.',
   '',
-  '✦ 04 — MESSAGE ENGINE',
-  '   ├─ Plus aucun message perdu.',
-  '   ├─ Messages éphémères et vue unique lus.',
-  '   └─ Journal des messages entrants.',
+  '✦ 04 — AI IMAGE ENGINE V2',
+  "   ├─ Plusieurs moteurs d'image gratuits combinés.",
+  '   ├─ Nouvelle commande : /image',
+  '   └─ Génération simplifiée.',
   '',
-  '✦ 05 — SECURITY & MODERATION',
+  '✦ 05 — REMINDERS ENGINE',
+  '   ├─ Rappels plus fiables, jamais perdus.',
+  "   ├─ Reprise automatique en cas d'échec.",
+  '   └─ Langage naturel : français, créole, anglais.',
+  '',
+  '✦ 06 — SECURITY & MODERATION',
   '   ├─ Détection automatique des insultes.',
   '   ├─ Protection anti-spam et anti-liens.',
   '   ├─ Avertissements et exclusions automatiques.',
   '   └─ Nouvelle commande : /purge',
-  '',
-  '✦ 06 — INTERACTIVE SYSTEM',
-  '   ├─ Sondages WhatsApp natifs.',
-  '   ├─ Listes interactives.',
-  '   └─ Événements avec aperçu préalable.',
   '',
   '✦ 07 — GROUP MANAGEMENT',
   '   ├─ Message de bienvenue automatique.',
@@ -158,8 +165,10 @@ export const CAPABILITIES = [
   '- publier un statut par jour (oeuvre d art ou pensee), sans commande ;',
   '- renvoyer des stickers quand on t en envoie ;',
   '- gerer ta chaine WhatsApp et creer des groupes avec lien d invitation.',
+  '- generer des notes vocales gratuitement et ecouter les vocaux recus ;',
   'Si on te demande tes commandes, tu reponds en une phrase puis tu ajoutes le jeton [[MENU]] seul sur la derniere ligne.',
   'Si on te demande une image, tu peux ajouter [[IMG:description precise en anglais]] seul sur la derniere ligne : le systeme genere et envoie l image.',
+  'Si on te demande de repondre en vocal, tu ajoutes [[VOICE:le texte a dire, court et naturel]] seul sur la derniere ligne : le systeme genere et envoie la note vocale.',
 ].join('\n');
 
 export const INSULT_WORDS = [
