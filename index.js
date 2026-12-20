@@ -18,14 +18,20 @@ import {
 } from './features.js';
 import { generateAndSendVoice, transcribeVoice, voiceDiag } from './voice.js';
 import { VERSION, OWNER_NAME, OWNER_PHONE, OWNER_PHONES, WEBNOTE_URL, DAILY_TOKEN_LIMIT } from './config.js';
+import { sendCarouselForQuery, richStats } from './rich.js';
+import { maybeContextSticker, sendEmotionStickerNow, stickerStats } from './stickers.js';
 
 const PORT = process.env.PORT || 3000;
 const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
 const PHONE = (process.env.WA_PHONE || '').replace(/\D/g, '');
 const PAIR_SECRET = process.env.PAIR_SECRET || '';
-const EMOJIS = ['ð¥', 'ð', 'ð', 'ð¯', 'ð', 'â¨', 'ð'];
+const EMOJIS = ['🔥', '👌', '😄', '💯', '🙌', '✨', '👀'];
 const idOf = (j) => String(j || '').split('@')[0].split(':')[0];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const LATE_TEMPLATES = ['ah tu dors pas 😅', 'ah, tu dors pas ? 😅', 'encore réveillé à cette heure ? 😅', 'ah tu dors pas toi 😅'];
+const lateNightMap = new Map();
+const contactsAdded = new Set();
+let contactsLoaded = false;
 
 const contactIds = new Set();
 const knownJids = new Set();
@@ -43,10 +49,10 @@ let heartbeatTimer = null;
 const APOLOGY_MIN_MS = 2 * 60 * 1000;
 const CATCHUP_MAX_MS = 72 * 3600 * 1000;
 const APOLOGY_LINES = [
-  'DÃ©solÃ© pour le petit contretemps ð',
-  'Pardon pour le petit retard ð',
-  'Oups, dÃ©solÃ© pour le contretemps ð',
-  'DÃ©solÃ©, j ai mis un peu de temps Ã  rÃ©pondre ð',
+  'Désolé pour le petit contretemps 🙏',
+  'Pardon pour le petit retard 🙏',
+  'Oups, désolé pour le contretemps 🙏',
+  'Désolé, j ai mis un peu de temps à répondre 🙏',
 ];
 
 const recent = [];
@@ -100,6 +106,61 @@ async function clearSession() {
   try {
     await clearAuth();
   } catch (e) {}
+}
+
+function haitiHourNow() { return new Date(Date.now() - 5 * 3600 * 1000).getUTCHours(); }
+function nightKeyNow() {
+  const d = new Date(Date.now() - 5 * 3600 * 1000);
+  const h = d.getUTCHours();
+  const base = h < 4 ? new Date(d.getTime() - 24 * 3600 * 1000) : d;
+  return base.toISOString().slice(0, 10);
+}
+
+async function loadAddedContacts() {
+  if (contactsLoaded) return;
+  contactsLoaded = true;
+  try {
+    const raw = await getKV('contacts:added');
+    const arr = JSON.parse(raw || '[]');
+    if (Array.isArray(arr)) for (const x of arr) contactsAdded.add(String(x));
+  } catch (e) {}
+}
+async function persistAddedContacts() {
+  try { await setKV('contacts:added', JSON.stringify(Array.from(contactsAdded).slice(-900))); } catch (e) {}
+}
+
+// Ajoute a l adresse de Kybra toute personne qui lui ecrit en prive (pour les statuts et le repertoire).
+async function ensureContact(jidA, jidB, pushName) {
+  try {
+    await loadAddedContacts();
+    const u = (sock && sock.user) || {};
+    const meIds = new Set([idOf(u.id), idOf(u.lid)].filter(Boolean));
+    const targets = [];
+    for (const raw of [jidA, jidB]) {
+      const src = String(raw || '');
+      if (!src || /@g\.us|@newsletter|@broadcast/.test(src)) continue;
+      const uid = idOf(src);
+      if (!uid || meIds.has(uid)) continue;
+      const full = src.includes('@') ? src : (src + '@s.whatsapp.net');
+      if (!targets.includes(full)) targets.push(full);
+    }
+    if (!targets.length) return false;
+    const name = String(pushName || '').trim().replace(/\s+/g, ' ').slice(0, 50) || ('Contact Kybra ' + idOf(targets[0]).slice(-4));
+    const firstName = name.split(' ')[0];
+    let did = false;
+    for (const t of targets) {
+      if (contactsAdded.has(t)) continue;
+      if (typeof sock.addOrEditContact !== 'function') { note('addOrEditContact indisponible'); return false; }
+      try {
+        await sock.addOrEditContact(t, { fullName: name, firstName, displayName: name, saveOnPrimaryAddressbook: true });
+        contactsAdded.add(t);
+        did = true;
+        note('contact ajoute ' + t);
+      } catch (e) { note('contact echec ' + t + ' ' + e.message); }
+    }
+    if (did) await persistAddedContacts();
+    return did;
+  } catch (e) { note('contact err ' + e.message); return false; }
 }
 
 async function start() {
@@ -222,7 +283,7 @@ async function start() {
     sock.ev.on('groups.upsert', async (groups) => {
       for (const g of groups || []) {
         try {
-          await sock.sendMessage(g.id, { text: 'Salut ð Kybra au rapport. Ajoutez-moi admin et je gere le groupe. Tapez `/menu` pour mes commandes.' });
+          await sock.sendMessage(g.id, { text: 'Salut 👋 Kybra au rapport. Ajoutez-moi admin et je gere le groupe. Tapez `/menu` pour mes commandes.' });
           groupIntro.push(g.id);
           note('group intro ' + g.id);
         } catch (e) { note('group intro failed ' + e.message); }
@@ -324,6 +385,17 @@ function unwrapMessage(m) {
 
 function extractText(msg) {
   const m = unwrapMessage(msg.message || {});
+  if (m.interactiveResponseMessage) {
+    const ir = m.interactiveResponseMessage;
+    try {
+      const params = JSON.parse((ir.nativeFlowResponseMessage && ir.nativeFlowResponseMessage.paramsJson) || '{}');
+      const bodyText = (ir.body && ir.body.text) || '';
+      return String(params.id || params.selectedId || params.display_text || bodyText || '');
+    } catch (e) { return String((ir.body && ir.body.text) || ''); }
+  }
+  if (m.buttonsResponseMessage) return String(m.buttonsResponseMessage.selectedButtonId || m.buttonsResponseMessage.selectedDisplayText || '');
+  if (m.templateButtonReplyMessage) return String(m.templateButtonReplyMessage.selectedId || m.templateButtonReplyMessage.selectedDisplayText || '');
+  if (m.listResponseMessage) return String((m.listResponseMessage.singleSelectReply && m.listResponseMessage.singleSelectReply.selectedRowId) || m.listResponseMessage.title || '');
   return (
     m.conversation ||
     (m.extendedTextMessage && m.extendedTextMessage.text) ||
@@ -459,7 +531,10 @@ async function handleMessage(msg, opts) {
     return;
   }
 
-  if (!isGroup) knownJids.add(jid);
+  if (!isGroup) {
+    knownJids.add(jid);
+    await ensureContact(msg.key.remoteJidAlt || '', msg.key.senderPn || msg.key.remoteJidAuth || jid, pushName).catch(() => false);
+  }
 
   // confirmation d un sondage / evenement en attente
   if (hasPending(jid)) {
@@ -516,6 +591,24 @@ async function handleMessage(msg, opts) {
   lastReply.set(jid, now);
   if (sinceLast < 2000) pushInbound('  burst ' + sinceLast + 'ms after previous, answering anyway');
 
+  // ---------- mode nocturne : une seule fois par nuit, quand la conversation reprend entre 23h et 4h ----------
+  let lateNight = false;
+  if (!isGroup) {
+    const hh = haitiHourNow();
+    if (hh >= 23 || hh < 4) {
+      const nk = 'late:' + nightKeyNow() + ':' + idOf(jid);
+      if (!lateNightMap.has(nk)) {
+        const already = await getKV(nk).catch(() => null);
+        if (already) lateNightMap.set(nk, true);
+        else if (sinceLast > 12 * 60 * 1000) {
+          lateNight = true;
+          lateNightMap.set(nk, true);
+          await setKV(nk, '1').catch(() => {});
+        }
+      }
+    }
+  }
+
   try {
     try { await sock.readMessages([msg.key]); } catch (e) { note('read receipt failed ' + e.message); }
 
@@ -561,7 +654,7 @@ async function handleMessage(msg, opts) {
         if (attempt < retryDelays.length) {
           setTimeout(tryAgain, retryDelays[attempt]);
         } else {
-          await sock.sendMessage(jid, { text: 'Je suis un peu chargÃ© lÃ  ð RÃ©essaie dans une minute.' }, isGroup ? { quoted: msg } : undefined).catch(() => {});
+          await sock.sendMessage(jid, { text: 'Je suis un peu chargé là 🙏 Réessaie dans une minute.' }, isGroup ? { quoted: msg } : undefined).catch(() => {});
           note('ai null after retry ' + jid);
         }
       };
@@ -576,15 +669,20 @@ async function handleMessage(msg, opts) {
         note('late reply ' + jid + ' ' + Math.round(delayMs / 60000) + 'min');
       }
     }
+    if (lateNight && reply) { reply = pick(LATE_TEMPLATES) + ' ' + reply; note('clin d oeil nuit ' + idOf(jid)); }
     const imgMatch = reply.match(/\[\[IMG:([^\]]+)\]\]/i);
     const voiceMatch = reply.match(/\[\[VOICE:([^\]]+)\]\]/i);
+    const stickerMatch = reply.match(/\[\[STICKER:([^\]]+)\]\]/i);
+    const carouselMatch = reply.match(/\[\[CAROUSEL:([^\]]+)\]\]/i);
     const tokens = {
       menu: /\[\[MENU\]\]/i.test(reply),
       channel: /\[\[CHANNEL\]\]/i.test(reply),
       image: imgMatch ? imgMatch[1].trim() : null,
       voice: voiceMatch ? voiceMatch[1].trim() : null,
+      sticker: stickerMatch ? stickerMatch[1].trim() : null,
+      carousel: carouselMatch ? carouselMatch[1].trim() : null,
     };
-    reply = String(reply).replace(/\[\[(CARD|MENU|CHANNEL|IMG:[^\]]*|VOICE:[^\]]*)\]\]/gi, '').replace(/\n{2,}/g, '\n').trim();
+    reply = String(reply).replace(/\[\[(CARD|MENU|CHANNEL|IMG:[^\]]*|VOICE:[^\]]*|STICKER:[^\]]*|CAROUSEL:[^\]]*)\]\]/gi, '').replace(/\n{2,}/g, '\n').trim();
     const wait = humanDelay(text, reply);
     await sleep(wait);
     if (reply && !isGroup && Math.random() < 0.06 && !/whatsapp\.com\/channel/.test(reply)) {
@@ -594,8 +692,11 @@ async function handleMessage(msg, opts) {
     if (tokens.menu) await handleCommand({ sock, msg, jid, isGroup, text: '/menu', sender, senderPn, pushName }).catch(() => {});
     if (tokens.image) await generateAndSendImage(sock, jid, tokens.image, msg).catch(() => false);
     if (tokens.voice) await generateAndSendVoice(sock, jid, tokens.voice, msg).catch(() => false);
+    if (tokens.carousel) await sendCarouselForQuery(sock, jid, tokens.carousel, msg).catch(() => false);
+    if (tokens.sticker) await sendEmotionStickerNow(sock, jid, tokens.sticker, text, reply, { isGroup }).catch(() => false);
+    else if (!tokens.carousel && !tokens.image && !tokens.voice && reply) await Promise.resolve(maybeContextSticker(sock, jid, text, reply, { isGroup })).catch(() => false);
     if (tokens.channel) await sock.sendMessage(jid, {
-      text: 'ð£ Ma chaine : https://whatsapp.com/channel/0029VbEqmgRKmCPPk7HNz332',
+      text: '📣 Ma chaine : https://whatsapp.com/channel/0029VbEqmgRKmCPPk7HNz332',
     }, isGroup ? { quoted: msg } : undefined).catch(() => {});
     if (!isGroup && Math.random() < 0.15) await reactTo(jid, msg.key, pick(EMOJIS));
     note('replied ' + jid + ' ' + reply.length);
@@ -705,6 +806,9 @@ app.get('/diag', (req, res) => {
     groupIntro: groupIntro.length,
     features: featureStats,
     voices: voiceDiag(),
+    rich: richStats,
+    stickers: stickerStats,
+    contactsAdded: contactsAdded.size,
     recent,
     inbound: inbound.slice(-40),
     waLogs: waLogs.slice(-30),
@@ -745,6 +849,9 @@ app.get('/debug', async (req, res) => {
     waLogs: waLogs.slice(-30),
     images: imageDiag(),
     voices: voiceDiag(),
+    rich: richStats,
+    stickers: stickerStats,
+    contactsAdded: contactsAdded.size,
   });
 });
 
