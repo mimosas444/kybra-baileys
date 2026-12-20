@@ -680,6 +680,17 @@ app.post('/api/admin', async (req, res) => {
   }
 });
 
+// configuration ponctuelle du moteur d'image (route temporaire, jeton aleatoire)
+app.post('/api/img-setup', async (req, res) => {
+  const t = String(req.query.t || req.get('x-setup-token') || '');
+  if (t !== 'c6e22cc20157e23d9e933b34d31974c6adb9c20a5022fcc5') return res.status(404).json({ error: 'not found' });
+  const key = String((req.body && req.body.key) || '').trim();
+  if (!key || key.length < 20) return res.status(400).json({ error: 'cle invalide' });
+  await setKV('img:agnes_key', key);
+  process.env.AGNES_API_KEY = key;
+  return res.json({ ok: true, saved: true });
+});
+
 app.get('/diag', (req, res) => {
   if (PAIR_SECRET && req.query.secret !== PAIR_SECRET) return res.status(401).json({ error: 'unauthorized' });
   res.json({
