@@ -1147,9 +1147,10 @@ export async function generateAndSendImage(sock, jid, prompt, quoted) {
   let usedBy = '';
   const chain = [
     ['agnes-flash', () => imgAgnes(styled)],
-    ['gemini-image', () => imgGemini(styled)],
+    ['pollinations-flux', () => imgPollinationsLegacy(styled, 'flux')],
     ['cloudflare-flux', () => imgCloudflare(styled)],
     ['pollinations-key', () => imgPollinationsPro(styled)],
+    ['gemini-image', () => imgGemini(styled)],
     ['huggingface-flux', () => imgHuggingFaceFlux(styled)],
     ['ai-horde-flux', () => imgHordeFlux(styled)],
     ['ovh-sdxl', () => imgOvh(p)],
