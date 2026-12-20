@@ -125,25 +125,31 @@ export async function saveProfile(jid, facts) {
 const localTasks = new Map();
 
 export async function saveTask(task) {
-  if (!task || !task.id) return;
-  if (!enabled) { localTasks.set(task.id, task); return; }
+  if (!task || !task.id) return false;
+  localTasks.set(task.id, task);
+  if (!enabled) return true;
   try {
     await fetch(URL + '/rest/v1/wa_memory?jid=eq.' + encodeURIComponent('task:' + task.id), { method: 'DELETE', headers: headers() });
-    await fetch(URL + '/rest/v1/wa_memory', {
+    const r = await fetch(URL + '/rest/v1/wa_memory', {
       method: 'POST',
       headers: headers({ Prefer: 'return=minimal' }),
       body: JSON.stringify([{ jid: 'task:' + task.id, role: 'task', content: JSON.stringify(task) }]),
     });
-  } catch (e) { console.error('saveTask failed', e.message); localTasks.set(task.id, task); }
+    if (!r.ok) { console.log('saveTask http', r.status, (await r.text()).slice(0, 160)); return false; }
+    return true;
+  } catch (e) { console.error('saveTask failed', e.message); return false; }
 }
 
 export async function listTasks() {
   if (!enabled) return Array.from(localTasks.values());
   try {
-    const r = await fetch(URL + '/rest/v1/wa_memory?role=eq.task&select=jid,content&limit=200', { headers: headers() });
+    const r = await fetch(URL + '/rest/v1/wa_memory?role=eq.task&select=jid,content&limit=500', { headers: headers() });
     if (!r.ok) return Array.from(localTasks.values());
     const rows = await r.json();
-    return (rows || []).map((row) => { try { return JSON.parse(row.content); } catch (e) { return null; } }).filter(Boolean);
+    const dbRows = (rows || []).map((row) => { try { return JSON.parse(row.content); } catch (e) { return null; } }).filter(Boolean);
+    const seen = new Set(dbRows.map((t) => t && t.id));
+    for (const t of localTasks.values()) if (t && !seen.has(t.id)) dbRows.push(t);
+    return dbRows;
   } catch (e) { return Array.from(localTasks.values()); }
 }
 
@@ -180,4 +186,20 @@ export async function setKV(key, value) {
       body: JSON.stringify([{ jid: 'kv:' + key, role: 'kv', content: JSON.stringify({ v: value }) }]),
     });
   } catch (e) { console.error('setKV failed', e.message); }
+}
+
+// --- quotas quotidiens par utilisateur (images, tokens) ---
+export async function getUsage(day, id) {
+  try {
+    const v = await getKV('usage:' + day + ':' + id);
+    if (v && typeof v === 'object') return { tokens: Number(v.tokens) || 0, images: Number(v.images) || 0 };
+  } catch (e) {}
+  return { tokens: 0, images: 0 };
+}
+
+export async function bumpUsage(day, id, field, n) {
+  const u = await getUsage(day, id);
+  u[field] = (Number(u[field]) || 0) + (Number(n) || 0);
+  await setKV('usage:' + day + ':' + id, u);
+  return u;
 }
