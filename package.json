@@ -1,10 +1,14 @@
 {
   "name": "kybra-baileys",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=20" },
-  "scripts": { "start": "node index.js" },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node index.js"
+  },
   "dependencies": {
     "qrcode": "^1.5.4",
     "baileys": "^7.0.0",
