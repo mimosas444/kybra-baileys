@@ -16,8 +16,12 @@ function vNote(m) {
 }
 export function voiceDiag() { return vlog.slice(-12); }
 
-const VOICE_EDGE = process.env.VOICE_EDGE_NAME || 'fr-FR-HenriNeural';
-const VOICE_EDGE_BIS = process.env.VOICE_EDGE_NAME_2 || 'fr-FR-DeniseNeural';
+const _ENV_VOICE = process.env.VOICE_EDGE_NAME;
+const _ENV_VOICE_BIS = process.env.VOICE_EDGE_NAME_2;
+const _BAD_FR = /^fr-FR-(Henri|Denise|Eloise|RemyMultilingual|VivienneMultilingual)/i;
+// Les voix fr-FR d'Edge retombent toutes sur Yves/Yvette (bug Microsoft dec. 2026) : on prend des voix fr-BE/fr-CH plus naturelles.
+const VOICE_EDGE = (_ENV_VOICE && !_BAD_FR.test(_ENV_VOICE)) ? _ENV_VOICE : 'fr-BE-GerardNeural';
+const VOICE_EDGE_BIS = (_ENV_VOICE_BIS && !_BAD_FR.test(_ENV_VOICE_BIS)) ? _ENV_VOICE_BIS : 'fr-CH-FabriceNeural';
 const VOICE_GEMINI = process.env.VOICE_GEMINI_NAME || 'Puck';
 const GEMINI_TTS_MODELS = Array.from(new Set([
   process.env.GEMINI_TTS_MODEL || '',
@@ -37,6 +41,36 @@ function cleanSpeech(text) {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 800);
+}
+
+// Detection rapide du creole haitien (pour choisir une vraie voix creole).
+function looksCreole(text) {
+  const t = String(text || '').toLowerCase();
+  return /(bonjou|koman|mwen|nou|krey[oò]l|m[eè]si|tanpri|pral|pap|diri|manje|zanmi|tout moun|av[eè]k|epi|sispann|ou ye|mwen se|pa gen|m gen|ki jan|byen|zaf[eè]|pitit|fanmi|kay|soti|rive|ale|vini)/.test(t);
+}
+
+// ---------- MMS-TTS hat : vraie voix creole haitienne gratuite via Hugging Face Space ----------
+async function ttsMmsCreole(text) {
+  try {
+    const r = await fetch('https://dpc-mmstts.hf.space/api/predict', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: [String(text).slice(0, 700), 'Haitian Creole (hat)'] }),
+      signal: AbortSignal.timeout(45000),
+    });
+    if (!r.ok) { vNote('mms http ' + r.status); return null; }
+    const j = await r.json();
+    const d0 = Array.isArray(j.data) ? j.data[0] : null;
+    const name = (d0 && (d0.name || d0.path || d0.url)) || (typeof d0 === 'string' ? d0 : '');
+    if (!name) { vNote('mms sans fichier'); return null; }
+    let url = String(name);
+    if (!/^https?:/i.test(url)) url = 'https://dpc-mmstts.hf.space/file=' + (url.startsWith('/') ? url : '/' + url);
+    const ares = await fetch(url, { signal: AbortSignal.timeout(30000) });
+    if (!ares.ok) { vNote('mms fichier http ' + ares.status); return null; }
+    const buf = Buffer.from(await ares.arrayBuffer());
+    if (buf.length < 800) { vNote('mms audio vide'); return null; }
+    return { buf, mime: 'audio/wav' };
+  } catch (e) { vNote('mms err ' + e.message); return null; }
 }
 
 // ---------- ffmpeg : conversion en OGG Opus pour les vraies notes vocales WhatsApp ----------
@@ -114,7 +148,7 @@ function startRecording(sock, jid) {
 async function ttsEdge(text, voice, format) {
   try {
     const tts = new EdgeTTS({ timeout: 20000 });
-    const res = await tts.generate(text, voice, { outputFormat: format, rate: 6 });
+    const res = await tts.generate(text, voice, { outputFormat: format, rate: 0 });
     const buf = res && res.audio ? Buffer.from(res.audio) : null;
     if (!buf || buf.length < 600) { vNote('edge vide ' + format); return null; }
     return buf;
@@ -154,7 +188,7 @@ async function ttsGemini(text) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
           body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: 'Lis ce texte avec un ton naturel et detendu, comme un pote sur WhatsApp : ' + text }] }],
+            contents: [{ role: 'user', parts: [{ text: (looksCreole(text) ? 'Lis ce texte en creole haitien, avec une voix naturelle, chaleureuse et detendue, comme un ami sur WhatsApp : ' : 'Lis ce texte avec une voix naturelle, chaleureuse et detendue, comme un ami sur WhatsApp : ') + text }] }],
             generationConfig: {
               responseModalities: ['AUDIO'],
               speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE_GEMINI } } },
@@ -186,16 +220,23 @@ export async function synthesizeVoice(rawText) {
   let raw = null;
   let provider = '';
   let srcMime = '';
-  // 1) Edge TTS en MP3 (format officiellement supporte), puis conversion OGG Opus
-  for (const voice of [VOICE_EDGE, VOICE_EDGE_BIS]) {
-    if (!voice) continue;
-    const buf = await ttsEdge(text, voice, 'audio-24khz-48kbitrate-mono-mp3');
-    if (buf && buf.length > 800) { raw = buf; provider = 'edge-tts:' + voice; srcMime = 'audio/mpeg'; break; }
+  // 0) Creole haitien authentique : MMS-TTS hat (gratuit, HF Space)
+  if (looksCreole(text)) {
+    const m = await ttsMmsCreole(text);
+    if (m) { raw = m.buf; provider = 'mms-creole'; srcMime = m.mime; }
   }
-  // 2) Secours Gemini TTS (cle Gemini deja en place)
+  // 1) Gemini TTS (voix naturelle) si la cle Gemini le permet
   if (!raw) {
     const g = await ttsGemini(text);
     if (g) { raw = g.buf; provider = 'gemini-tts'; srcMime = g.mime; }
+  }
+  // 2) Edge TTS en MP3 haute qualite (voix fr-BE/fr-CH, les fr-FR etant degradees), puis OGG Opus
+  if (!raw) {
+    for (const voice of [VOICE_EDGE, VOICE_EDGE_BIS]) {
+      if (!voice) continue;
+      const buf = await ttsEdge(text, voice, 'audio-24khz-96kbitrate-mono-mp3');
+      if (buf && buf.length > 800) { raw = buf; provider = 'edge-tts:' + voice; srcMime = 'audio/mpeg'; break; }
+    }
   }
   // 3) Dernier recours Edge en WebM Opus
   if (!raw) {
