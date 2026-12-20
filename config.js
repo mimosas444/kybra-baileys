@@ -1,5 +1,5 @@
 // Identite, chaine, version et catalogue de commandes partages par Kybra.
-export const VERSION = process.env.KYBRA_VERSION || '1.5.1';
+export const VERSION = process.env.KYBRA_VERSION || '1.5.2';
 
 // Quotas quotidiens par utilisateur (remis a zero chaque jour, heure Haiti)
 export const DAILY_IMAGE_LIMIT = Number(process.env.DAILY_IMAGE_LIMIT || 10);
@@ -147,6 +147,10 @@ export const ANNOUNCE_TEXT = [
   '   ├─ Commandes réécrites proprement.',
   '   ├─ Accents et emojis corrigés.',
   '   └─ Section VOCAUX ajoutée.',
+  '',
+  '✦ 09 — LIVE PRESENCE',
+  '   ├─ Animation « enregistrement audio… » pendant la création d’un vocal.',
+  '   └─ Présence remise à zéro après l’envoi.',
   '',
   '━━━━━━━━━━━━━━━━━━━━━━━━',
   '',
