@@ -1,4 +1,5 @@
 import { CAPABILITIES } from './config.js';
+import { getKV } from './store.js';
 export const aiErrors = [];
 export const aiState = { model: null, at: null, lastWeb: null };
 function note(m) { aiErrors.push(new Date().toISOString() + ' ' + m); if (aiErrors.length > 20) aiErrors.shift(); }
@@ -366,8 +367,11 @@ async function askMistral(history, text, meta) {
 }
 
 async function askCloudflare(history, text, meta) {
-  const acc = process.env.CLOUDFLARE_ACCOUNT_ID;
-  const tok = process.env.CLOUDFLARE_API_TOKEN;
+  let acc = process.env.CLOUDFLARE_ACCOUNT_ID;
+  let tok = process.env.CLOUDFLARE_API_TOKEN;
+  if (!acc) { try { acc = await getKV('cf:account_id'); } catch (e) {} }
+  if (!tok) { try { tok = await getKV('cf:api_token'); } catch (e) {} }
+  if (acc && tok) { process.env.CLOUDFLARE_ACCOUNT_ID = acc; process.env.CLOUDFLARE_API_TOKEN = tok; }
   if (!acc || !tok) return null;
   const models = Array.from(new Set([process.env.CLOUDFLARE_LLM_MODEL || '', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/qwen/qwen3-30b-a3b-fp8'].filter(Boolean)));
   return askOpenAICompat('cloudflare', 'https://api.cloudflare.com/client/v4/accounts/' + acc + '/ai/v1/chat/completions', [tok], models, history, text, meta);
