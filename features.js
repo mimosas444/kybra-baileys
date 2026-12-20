@@ -886,7 +886,9 @@ async function sendListNative(sock, jid, title, items, quoted) {
   return false;
 }
 
-const IMG_UA = 'Mozilla/5.0 (compatible; Kybra/1.4)';
+const IMG_UA = 'Mozilla/5.0 (compatible; Kybra/1.5)';
+const IMG_QUALITY = ', highly detailed, sharp focus, professional composition, beautiful natural lighting, rich colors, high resolution, no text, no watermark';
+const IMG_NEGATIVE = 'blurry, low quality, low resolution, deformed, disfigured, extra limbs, extra fingers, bad anatomy, text, watermark, logo, jpeg artifacts';
 const imgLog = [];
 function imgNote(m) { imgLog.push(new Date().toISOString() + ' ' + String(m).slice(0, 160)); if (imgLog.length > 40) imgLog.shift(); }
 export function imageDiag() { return imgLog.slice(-12); }
@@ -919,7 +921,7 @@ async function imgCloudflare(p) {
     const r = await fetch('https://api.cloudflare.com/client/v4/accounts/' + acc + '/ai/run/@cf/black-forest-labs/flux-1-schnell', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: p.slice(0, 1800), steps: 4 }),
+      body: JSON.stringify({ prompt: p.slice(0, 1800), steps: 6 }),
       signal: AbortSignal.timeout(60000),
     });
     if (!r.ok) { imgNote('cloudflare http ' + r.status); return null; }
@@ -929,6 +931,67 @@ async function imgCloudflare(p) {
     const buf = Buffer.from(b64, 'base64');
     return looksLikeImage(buf, 'image/jpeg') ? buf : null;
   } catch (e) { imgNote('cloudflare err ' + e.message); return null; }
+}
+
+// Agnes AI Image Flash : modele image gratuit permanent (cle AGNES_API_KEY).
+async function imgAgnes(p) {
+  const key = process.env.AGNES_API_KEY || process.env.AGNES_AI_API_KEY;
+  if (!key) return null;
+  try {
+    const r = await fetch('https://apihub.agnes-ai.com/v1/images/generations', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: process.env.AGNES_IMAGE_MODEL || 'agnes-image-2.5-flash', prompt: p.slice(0, 2000), size: '1K', ratio: '1:1', n: 1, return_base64: true }),
+      signal: AbortSignal.timeout(70000),
+    });
+    if (!r.ok) { imgNote('agnes http ' + r.status + ' ' + (await r.text().catch(() => '')).slice(0, 100).replace(/\s+/g, ' ')); return null; }
+    const j = await r.json();
+    const d = j && j.data && j.data[0];
+    if (d && d.b64_json) { const b = Buffer.from(d.b64_json, 'base64'); if (looksLikeImage(b, 'image/png')) return b; }
+    if (d && d.url) return grabImage(d.url);
+    imgNote('agnes empty');
+    return null;
+  } catch (e) { imgNote('agnes err ' + e.message); return null; }
+}
+
+// FLUX.1-schnell officiel de Black Forest Labs, gratuit via Hugging Face Space (sans cle).
+const HF_FLUX_SPACE = process.env.HF_FLUX_SPACE_URL || 'https://black-forest-labs-flux-1-schnell.hf.space';
+async function imgHuggingFaceFlux(p) {
+  try {
+    const seed = Math.floor(Math.random() * 2147483647);
+    const r = await fetch(HF_FLUX_SPACE + '/gradio_api/call/infer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(process.env.HF_TOKEN ? { Authorization: 'Bearer ' + process.env.HF_TOKEN } : {}) },
+      body: JSON.stringify({ data: [p.slice(0, 1500), seed, false, 1024, 1024, 4] }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!r.ok) { imgNote('hf space http ' + r.status); return null; }
+    const j = await r.json();
+    const id = j && j.event_id;
+    if (!id) { imgNote('hf space sans event_id'); return null; }
+    const ev = await fetch(HF_FLUX_SPACE + '/gradio_api/call/infer/' + id, {
+      headers: process.env.HF_TOKEN ? { Authorization: 'Bearer ' + process.env.HF_TOKEN } : {},
+      signal: AbortSignal.timeout(70000),
+    });
+    if (!ev.ok) { imgNote('hf space sse http ' + ev.status); return null; }
+    const txt = await ev.text();
+    if (/event:\s*error/.test(txt)) { imgNote('hf space erreur ' + txt.slice(-120).replace(/\s+/g, ' ')); return null; }
+    let dataLine = null;
+    for (const block of txt.split(/\n\n+/)) {
+      if (/event:\s*complete/.test(block)) {
+        const m = block.match(/data:\s*([\s\S]+)/);
+        if (m) dataLine = m[1].trim();
+      }
+    }
+    if (!dataLine) { imgNote('hf space pas de resultat'); return null; }
+    let arr;
+    try { arr = JSON.parse(dataLine); } catch (e) { imgNote('hf space json invalide'); return null; }
+    const img = Array.isArray(arr) ? arr[0] : arr;
+    let url = img && (img.url || img.path);
+    if (!url) { imgNote('hf space image vide'); return null; }
+    if (!/^https?:/i.test(url)) url = HF_FLUX_SPACE + '/gradio_api/file=' + (String(url).startsWith('/') ? url : '/' + url);
+    return grabImage(url, { signal: AbortSignal.timeout(30000) });
+  } catch (e) { imgNote('hf space err ' + e.message); return null; }
 }
 
 async function imgPollinationsPro(p) {
@@ -949,7 +1012,7 @@ async function imgOvh(p) {
     if (process.env.OVH_AI_TOKEN) headers.Authorization = 'Bearer ' + process.env.OVH_AI_TOKEN;
     const r = await fetch('https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/images/generations', {
       method: 'POST', headers,
-      body: JSON.stringify({ model: 'stable-diffusion-xl-base-v10', prompt: p.slice(0, 1000), size: '1024x1024', n: 1, response_format: 'b64_json' }),
+      body: JSON.stringify({ model: 'stable-diffusion-xl-base-v10', prompt: (p + IMG_QUALITY).slice(0, 1000), negative_prompt: IMG_NEGATIVE, size: '1024x1024', n: 1, response_format: 'b64_json' }),
       signal: AbortSignal.timeout(60000),
     });
     if (!r.ok) { imgNote('ovh http ' + r.status); return null; }
@@ -991,8 +1054,36 @@ async function imgHorde(p) {
   } catch (e) { imgNote('horde err ' + e.message); return null; }
 }
 
+async function imgHordeFlux(p) {
+  const key = process.env.AI_HORDE_API_KEY || '0000000000';
+  const headers = { apikey: key, 'Client-Agent': 'Kybra:1.5:anonymous', 'Content-Type': 'application/json' };
+  try {
+    const r = await fetch('https://aihorde.net/api/v2/generate/async', {
+      method: 'POST', headers,
+      body: JSON.stringify({ prompt: p.slice(0, 1000), params: { width: 1024, height: 1024, steps: 4, cfg_scale: 1, sampler_name: 'k_euler', karras: true, n: 1 }, models: ['Flux.1-Schnell fp8 (Compact)'], nsfw: false, censor_nsfw: true, r2: true }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!r.ok) { imgNote('horde-flux http ' + r.status); return null; }
+    const j = await r.json();
+    const id = j && j.id;
+    if (!id) { imgNote('horde-flux no id'); return null; }
+    const deadline = Date.now() + 75000;
+    let done = false;
+    while (Date.now() < deadline) {
+      await sleep(4000);
+      const c = await fetch('https://aihorde.net/api/v2/generate/check/' + id, { headers, signal: AbortSignal.timeout(12000) }).then((x) => x.json()).catch(() => null);
+      if (c && c.faulted) { imgNote('horde-flux faulted'); return null; }
+      if (c && c.done) { done = true; break; }
+    }
+    if (!done) { imgNote('horde-flux timeout'); return null; }
+    const s = await fetch('https://aihorde.net/api/v2/generate/status/' + id, { headers, signal: AbortSignal.timeout(20000) }).then((x) => x.json()).catch(() => null);
+    const img = s && s.generations && s.generations[0] && s.generations[0].img;
+    if (!img) { imgNote('horde-flux no image'); return null; }
+    return grabImage(img);
+  } catch (e) { imgNote('horde-flux err ' + e.message); return null; }
+}
 export async function generateAndSendImage(sock, jid, prompt, quoted) {
-  const p = String(prompt || '').trim().slice(0, 400);
+  const p = String(prompt || '').trim().slice(0, 380);
   if (!p) return false;
   const isGroup = String(jid || '').endsWith('@g.us');
   const fromMsg = quoted && quoted.key ? quoted : null;
@@ -1005,15 +1096,19 @@ export async function generateAndSendImage(sock, jid, prompt, quoted) {
     imgNote('quota hit ' + userId);
     return true;
   }
+  // message d'attente avec duree pendant la generation
+  await sock.sendMessage(jid, { text: '⏳ Génération de ton image en cours… environ 15 secondes.' }, quoted ? { quoted } : undefined).catch(() => {});
+  const styled = p + IMG_QUALITY;
   let buf = null;
   let usedBy = '';
   const chain = [
-    ['cloudflare-flux', () => imgCloudflare(p)],
-    ['pollinations-key', () => imgPollinationsPro(p)],
-    ['pollinations-flux', () => imgPollinationsLegacy(p, 'flux')],
-    ['pollinations-turbo', () => imgPollinationsLegacy(p, 'turbo')],
+    ['agnes-flash', () => imgAgnes(styled)],
+    ['huggingface-flux', () => imgHuggingFaceFlux(styled)],
+    ['cloudflare-flux', () => imgCloudflare(styled)],
+    ['pollinations-key', () => imgPollinationsPro(styled)],
     ['ovh-sdxl', () => imgOvh(p)],
-    ['ai-horde', () => imgHorde(p)],
+    ['ai-horde-flux', () => imgHordeFlux(styled)],
+    ['ai-horde', () => imgHorde(styled)],
   ];
   for (const [name, fn] of chain) {
     try {
@@ -1021,19 +1116,23 @@ export async function generateAndSendImage(sock, jid, prompt, quoted) {
       if (out) { buf = out; usedBy = name; break; }
     } catch (e) { imgNote(name + ' err ' + e.message); }
   }
-  if (!buf) { imgNote('all providers failed for ' + p.slice(0, 40)); return false; }
+  if (!buf) {
+    imgNote('all providers failed for ' + p.slice(0, 40));
+    await sock.sendMessage(jid, { text: '❌ Impossible de générer l’image pour le moment. Réessaie dans un instant.' }, quoted ? { quoted } : undefined).catch(() => {});
+    return false;
+  }
   try {
-    await sock.sendMessage(jid, { image: buf, caption: '🎨 ' + p.slice(0, 200) }, quoted ? { quoted } : undefined);
+    await sock.sendMessage(jid, { image: buf, caption: '🎨 Ton image est prête' }, quoted ? { quoted } : undefined);
     stats.images++;
     try { await bumpUsage(day, userId, 'images', 1); } catch (e) {}
     imgNote('ok via ' + usedBy + ' for ' + userId);
     return true;
   } catch (e) {
     imgNote('send failed ' + e.message);
+    await sock.sendMessage(jid, { text: '❌ L’image est générée mais l’envoi a échoué. Réessaie.' }, quoted ? { quoted } : undefined).catch(() => {});
     return false;
   }
 }
-
 export async function onParticipantsUpdate(sock, upd) {
   const jid = upd && upd.id;
   const action = upd && upd.action;
@@ -1154,9 +1253,7 @@ export async function handleCommand(ctx) {
   // image generee
   let im = t.match(/^\/(?:image|img|imagine|dessine|draw)\s+([\s\S]+)$/i);
   if (im) {
-    await sock.sendMessage(jid, { text: 'ð¨ Je genere, environ 10 secondes...' }, q);
-    const okImg = await generateAndSendImage(sock, jid, im[1], msg);
-    if (!okImg) await sock.sendMessage(jid, { text: 'Generation impossible la, reessaie dans un instant.' }, q);
+    await generateAndSendImage(sock, jid, im[1], msg);
     return true;
   }
 
