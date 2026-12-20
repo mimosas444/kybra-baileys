@@ -633,20 +633,6 @@ function secretOk(req) {
   return req.get('x-kybra-secret') === PAIR_SECRET || req.query.secret === PAIR_SECRET;
 }
 
-// TEMPORAIRE 1.6.1 : enregistrement des cles STT dans le KV, retire en 1.6.2
-app.post('/api/stt-setup', async (req, res) => {
-  const k = String((req.body && req.body.k) || req.query.k || '');
-  if (k !== 'kybra-stt-4c7e91b2-83af-4d6e-a1f0-5b2c9d7e6a14') return res.status(404).json({ error: 'introuvable' });
-  const b = req.body || {};
-  const out = {};
-  const map = [['deepgram', 'deepgram:api_key', 'DEEPGRAM_API_KEY'], ['assemblyai', 'assemblyai:api_key', 'ASSEMBLYAI_API_KEY']];
-  for (const [field, kv, env] of map) {
-    const v = String(b[field] || '').trim();
-    if (v) { await setKV(kv, v); process.env[env] = v; out[field] = true; }
-  }
-  return res.json({ ok: true, saved: out });
-});
-
 app.post('/api/admin', async (req, res) => {
   if (!secretOk(req)) return res.status(401).json({ error: 'unauthorized' });
   if (!sock || !sock.user) return res.status(503).json({ error: 'bot hors ligne' });
