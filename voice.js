@@ -1,6 +1,8 @@
 // Moteur vocal de Kybra : notes vocales gratuites et transcription des vocaux recus.
 // Edge TTS (voix Microsoft gratuites, sans cle) en principal, Gemini TTS en secours.
 import edgeTtsPkg from '@andresaya/edge-tts';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import { downloadMediaMessage } from 'baileys';
 import { DAILY_VOICE_LIMIT, TZ_OFFSET_H } from './config.js';
 import { getUsage, bumpUsage } from './store.js';
@@ -35,6 +37,77 @@ function cleanSpeech(text) {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 800);
+}
+
+// ---------- ffmpeg : conversion en OGG Opus pour les vraies notes vocales WhatsApp ----------
+let _ffmpegPath;
+async function ffmpegBin() {
+  if (_ffmpegPath !== undefined) return _ffmpegPath;
+  if (process.env.FFMPEG_PATH) { _ffmpegPath = process.env.FFMPEG_PATH; return _ffmpegPath; }
+  try {
+    const mod = await import('ffmpeg-static');
+    const p = mod && (mod.default || mod);
+    if (typeof p === 'string' && p && fs.existsSync(p)) { _ffmpegPath = p; return p; }
+  } catch (e) {}
+  for (const cand of ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/bin/ffmpeg']) {
+    if (fs.existsSync(cand)) { _ffmpegPath = cand; return cand; }
+  }
+  _ffmpegPath = 'ffmpeg';
+  return _ffmpegPath;
+}
+
+function runFfmpeg(bin, args, input) {
+  return new Promise((resolve) => {
+    let out = [];
+    let err = '';
+    let done = false;
+    let timer = null;
+    const finish = (val) => { if (done) return; done = true; if (timer) clearTimeout(timer); resolve(val); };
+    let child;
+    try { child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { return resolve(null); }
+    timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) {} finish(null); }, 25000);
+    child.stdout.on('data', (d) => out.push(d));
+    child.stderr.on('data', (d) => { err += d.toString(); if (err.length > 400) err = err.slice(-400); });
+    child.on('error', () => finish(null));
+    child.on('close', (code) => {
+      const buf = Buffer.concat(out);
+      if (code === 0 && buf.length > 800 && buf.slice(0, 4).toString() === 'OggS') return finish(buf);
+      vNote('ffmpeg echec code ' + code + ' ' + err.slice(0, 120).replace(/\s+/g, ' '));
+      finish(null);
+    });
+    try { child.stdin.on('error', () => {}); child.stdin.end(input); } catch (e) { finish(null); }
+  });
+}
+
+async function toOggOpus(src) {
+  const bin = await ffmpegBin();
+  const common = ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-vn', '-map_metadata', '-1', '-ac', '1', '-ar', '48000'];
+  const tail = ['-b:a', '32k', '-application', 'voip', '-f', 'ogg', 'pipe:1'];
+  let ogg = await runFfmpeg(bin, common.concat(['-c:a', 'libopus'], tail), src);
+  if (ogg) return ogg;
+  ogg = await runFfmpeg(bin, common.concat(['-c:a', 'opus', '-strict', '-2'], tail), src);
+  return ogg || null;
+}
+
+// ---------- animation "enregistrement audio..." maintenue jusqu'a l'envoi ----------
+function startRecording(sock, jid) {
+  let stopped = false;
+  let timer = null;
+  let inflight = Promise.resolve();
+  const ping = () => {
+    if (stopped) return;
+    inflight = (async () => {
+      try { await sock.sendPresenceUpdate('recording', jid); } catch (e) {}
+      if (!stopped) timer = setTimeout(ping, 3000);
+    })();
+  };
+  ping();
+  return async () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+    try { await inflight; } catch (e) {}
+    try { await sock.sendPresenceUpdate('paused', jid); } catch (e) {}
+  };
 }
 
 // ---------- Edge TTS (gratuit, sans cle) ----------
@@ -110,22 +183,37 @@ async function ttsGemini(text) {
 export async function synthesizeVoice(rawText) {
   const text = cleanSpeech(rawText);
   if (!text) return null;
+  let raw = null;
+  let provider = '';
+  let srcMime = '';
+  // 1) Edge TTS en MP3 (format officiellement supporte), puis conversion OGG Opus
   for (const voice of [VOICE_EDGE, VOICE_EDGE_BIS]) {
     if (!voice) continue;
-    const buf = await ttsEdge(text, voice, 'ogg-24khz-16bit-mono-opus');
-    if (buf && buf.slice(0, 4).toString() === 'OggS') {
-      vNote('edge ogg ok ' + voice + ' ' + buf.length + 'o');
-      return { buf, mime: 'audio/ogg; codecs=opus', ptt: true, provider: 'edge-ogg:' + voice };
+    const buf = await ttsEdge(text, voice, 'audio-24khz-48kbitrate-mono-mp3');
+    if (buf && buf.length > 800) { raw = buf; provider = 'edge-tts:' + voice; srcMime = 'audio/mpeg'; break; }
+  }
+  // 2) Secours Gemini TTS (cle Gemini deja en place)
+  if (!raw) {
+    const g = await ttsGemini(text);
+    if (g) { raw = g.buf; provider = 'gemini-tts'; srcMime = g.mime; }
+  }
+  // 3) Dernier recours Edge en WebM Opus
+  if (!raw) {
+    for (const voice of [VOICE_EDGE, VOICE_EDGE_BIS]) {
+      if (!voice) continue;
+      const buf = await ttsEdge(text, voice, 'webm-24khz-16bit-mono-opus');
+      if (buf && buf.length > 800) { raw = buf; provider = 'edge-webm:' + voice; srcMime = 'audio/webm'; break; }
     }
   }
-  const g = await ttsGemini(text);
-  if (g) { vNote('gemini ok ' + g.buf.length + 'o'); return { buf: g.buf, mime: g.mime, ptt: false, provider: 'gemini-tts' }; }
-  const mp3 = await ttsEdge(text, VOICE_EDGE, 'audio-24khz-48kbitrate-mono-mp3');
-  if (mp3) { vNote('edge mp3 ok ' + mp3.length + 'o'); return { buf: mp3, mime: 'audio/mpeg', ptt: false, provider: 'edge-mp3' }; }
-  vNote('aucun moteur vocal disponible');
-  return null;
+  if (!raw) { vNote('aucun moteur vocal disponible'); return null; }
+  const ogg = await toOggOpus(raw);
+  if (ogg) {
+    vNote('ogg ok ' + ogg.length + 'o via ' + provider);
+    return { buf: ogg, mime: 'audio/ogg; codecs=opus', ptt: true, provider: provider + '+ogg' };
+  }
+  vNote('vocal brut sans conversion ' + provider + ' ' + raw.length + 'o');
+  return { buf: raw, mime: srcMime, ptt: false, provider };
 }
-
 // ---------- envoi d une note vocale avec quota quotidien ----------
 export async function generateAndSendVoice(sock, jid, rawText, quoted) {
   const text = cleanSpeech(rawText);
@@ -141,27 +229,27 @@ export async function generateAndSendVoice(sock, jid, rawText, quoted) {
     vNote('quota vocal atteint ' + userId + ' ' + usage.voices);
     return true;
   }
-  // animation WhatsApp "enregistrement d'audio..." pendant la creation du vocal
-  try { await sock.sendPresenceUpdate('recording', jid); } catch (e) {}
-  const out = await synthesizeVoice(text);
-  if (!out) {
-    vNote('echec vocal pour ' + userId);
-    try { await sock.sendPresenceUpdate('paused', jid); } catch (e) {}
-    return false;
-  }
+  // animation WhatsApp "enregistrement d'audio..." maintenue jusqu'a l'envoi reel
+  const stopRecording = startRecording(sock, jid);
   try {
-    await sock.sendMessage(jid, { audio: out.buf, mimetype: out.mime, ptt: out.ptt }, quoted ? { quoted } : undefined);
-    try { await bumpUsage(day, userId, 'voices', 1); } catch (e) {}
-    vNote('vocal envoye via ' + out.provider + ' pour ' + userId + ' (' + out.buf.length + 'o)');
-    try { await sock.sendPresenceUpdate('paused', jid); } catch (e) {}
-    return true;
-  } catch (e) {
-    vNote('envoi vocal echoue ' + e.message);
-    try { await sock.sendPresenceUpdate('paused', jid); } catch (e) {}
-    return false;
+    const out = await synthesizeVoice(text);
+    if (!out) {
+      vNote('echec vocal pour ' + userId);
+      return false;
+    }
+    try {
+      await sock.sendMessage(jid, { audio: out.buf, mimetype: out.mime, ptt: out.ptt }, quoted ? { quoted } : undefined);
+      try { await bumpUsage(day, userId, 'voices', 1); } catch (e) {}
+      vNote('vocal envoye via ' + out.provider + ' pour ' + userId + ' (' + out.buf.length + 'o)');
+      return true;
+    } catch (e) {
+      vNote('envoi vocal echoue ' + e.message);
+      return false;
+    }
+  } finally {
+    await stopRecording();
   }
 }
-
 // ---------- ecoute des vocaux recus (Groq Whisper, gratuit) ----------
 function unwrapVoice(msg) {
   let cur = (msg && msg.message) || {};
