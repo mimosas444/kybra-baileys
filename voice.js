@@ -220,15 +220,15 @@ export async function synthesizeVoice(rawText) {
   let raw = null;
   let provider = '';
   let srcMime = '';
-  // 0) Creole haitien authentique : MMS-TTS hat (gratuit, HF Space)
-  if (looksCreole(text)) {
-    const m = await ttsMmsCreole(text);
-    if (m) { raw = m.buf; provider = 'mms-creole'; srcMime = m.mime; }
-  }
-  // 1) Gemini TTS (voix naturelle) si la cle Gemini le permet
+  // 0) Gemini TTS (voix naturelle) si la cle Gemini le permet
   if (!raw) {
     const g = await ttsGemini(text);
     if (g) { raw = g.buf; provider = 'gemini-tts'; srcMime = g.mime; }
+  }
+  // 1) Creole haitien authentique : MMS-TTS hat (gratuit, HF Space)
+  if (!raw && looksCreole(text)) {
+    const m = await ttsMmsCreole(text);
+    if (m) { raw = m.buf; provider = 'mms-creole'; srcMime = m.mime; }
   }
   // 2) Edge TTS en MP3 haute qualite (voix fr-BE/fr-CH, les fr-FR etant degradees), puis OGG Opus
   if (!raw) {
