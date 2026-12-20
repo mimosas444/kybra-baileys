@@ -99,4 +99,27 @@ export function maybeContextSticker(sock, jid, text, reply, opts) {
   } catch (e) { note('sticker err ' + e.message); return false; }
 }
 
+
+// Envoi force mais controle (quand le modele propose explicitement un sticker avec [[STICKER:...]]).
+export async function sendEmotionStickerNow(sock, jid, emotion, text, reply, opts) {
+  try {
+    const o = opts || {};
+    if (isSerious(text, reply)) { stickerStats.skippedSerious++; return false; }
+    const now = Date.now();
+    const cd = (o.isGroup ? 25 : 7) * 60 * 1000;
+    if (now - (lastAt.get(jid) || 0) < cd) { stickerStats.skippedCooldown++; return false; }
+    const emo = PACK.some(function (x) { return x.key === String(emotion || '').toLowerCase(); }) ? String(emotion).toLowerCase() : null;
+    const buf = pickBuiltinSticker(emo || undefined);
+    if (!buf) return false;
+    await sock.sendMessage(jid, { sticker: buf });
+    lastAt.set(jid, now);
+    const dk = jid + ':' + dayKey();
+    dayCount.set(dk, (dayCount.get(dk) || 0) + 1);
+    stickerStats.sent++;
+    stickerStats.last = emo || 'random';
+    note('sticker choisi ' + (emo || 'random') + ' -> ' + String(jid).slice(0, 24));
+    return true;
+  } catch (e) { note('sticker force err ' + e.message); return false; }
+}
+
 export function stickerCatalog() { try { return fs.readdirSync(DIR).filter(function (f) { return f.endsWith('.webp'); }); } catch (e) { return []; } }
