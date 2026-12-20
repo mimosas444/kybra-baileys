@@ -16,6 +16,7 @@ import {
   resolveGroup, getGroupConfig, sendAnnouncement, rememberMessage, onParticipantsUpdate,
   adminStatusMap, generateAndSendImage, imageDiag,
 } from './features.js';
+import { generateAndSendVoice, transcribeVoice, voiceDiag } from './voice.js';
 import { VERSION, OWNER_NAME, OWNER_PHONE, OWNER_PHONES, WEBNOTE_URL, DAILY_TOKEN_LIMIT } from './config.js';
 
 const PORT = process.env.PORT || 3000;
@@ -354,7 +355,7 @@ async function reactTo(jid, key, emoji) {
 
 function isCalled(msg, text, meNum, meLid) {
   const m = msg.message || {};
-  const ext = m.extendedTextMessage || m.imageMessage || m.videoMessage || m.documentMessage || {};
+  const ext = m.extendedTextMessage || m.imageMessage || m.videoMessage || m.documentMessage || m.audioMessage || {};
   const mentioned = (ext.contextInfo && ext.contextInfo.mentionedJid) || [];
   const tagged = mentioned.some((j) => {
     const id = idOf(j);
@@ -421,6 +422,25 @@ async function handleMessage(msg, opts) {
     if (!text) return;
   }
 
+  // notes vocales entrantes : transcription gratuite (Groq Whisper)
+  if (!text) {
+    const innerV = unwrapMessage(msg.message || {});
+    if (innerV && innerV.audioMessage) {
+      const calledVoice = isGroup ? isCalled(msg, '', meNum, meLid) : true;
+      if (calledVoice) {
+        const tr = await transcribeVoice(sock, msg).catch((e) => ({ error: e.message }));
+        if (tr && tr.text) {
+          text = tr.text;
+          pushInbound('  voice transcribed (' + tr.ms + 'ms): ' + text.slice(0, 140));
+        } else {
+          pushInbound('  voice transcription failed ' + ((tr && tr.error) || ''));
+          if (!isGroup) await sock.sendMessage(jid, { text: '🎙️ Je n\'ai pas réussi à écouter ce vocal. Réessaie ou écris-moi le message.' }).catch(() => {});
+          return;
+        }
+      }
+    }
+  }
+
   if (!text) { pushInbound('  drop: no text ' + jid + ' shape=' + Object.keys(msg.message || {}).join(',')); return; }
 
   if (isGroup) rememberMessage(jid, msg, text, senderPn || sender);
@@ -448,6 +468,20 @@ async function handleMessage(msg, opts) {
       await pushHistory(jid, 'user', text).catch(() => {});
       return;
     }
+  }
+
+  // note vocale generee : /vocal <texte>
+  if (/^\/(vocal|voix|voice|audio)\s*$/i.test(text.trim())) {
+    await sock.sendMessage(jid, { text: '🎙️ Format : `/vocal ton texte` — je te le dis en note vocale.' }, { quoted: msg }).catch(() => {});
+    return;
+  }
+  const vocalCmd = text.match(/^\/(?:vocal|voix|voice|audio)\s+([\s\S]+)$/i);
+  if (vocalCmd) {
+    try { await sock.readMessages([msg.key]); } catch (e) {}
+    const okVoice = await generateAndSendVoice(sock, jid, vocalCmd[1], msg).catch(() => false);
+    if (!okVoice) await sock.sendMessage(jid, { text: '🎙️ Génération vocale impossible là, réessaie dans un instant.' }, { quoted: msg }).catch(() => {});
+    if (!isGroup) await pushHistory(jid, 'user', text).catch(() => {});
+    return;
   }
 
   try {
@@ -533,12 +567,14 @@ async function handleMessage(msg, opts) {
       }
     }
     const imgMatch = reply.match(/\[\[IMG:([^\]]+)\]\]/i);
+    const voiceMatch = reply.match(/\[\[VOICE:([^\]]+)\]\]/i);
     const tokens = {
       menu: /\[\[MENU\]\]/i.test(reply),
       channel: /\[\[CHANNEL\]\]/i.test(reply),
       image: imgMatch ? imgMatch[1].trim() : null,
+      voice: voiceMatch ? voiceMatch[1].trim() : null,
     };
-    reply = String(reply).replace(/\[\[(CARD|MENU|CHANNEL|IMG:[^\]]*)\]\]/gi, '').replace(/\n{2,}/g, '\n').trim();
+    reply = String(reply).replace(/\[\[(CARD|MENU|CHANNEL|IMG:[^\]]*|VOICE:[^\]]*)\]\]/gi, '').replace(/\n{2,}/g, '\n').trim();
     const wait = humanDelay(text, reply);
     await sleep(wait);
     if (reply && !isGroup && Math.random() < 0.06 && !/whatsapp\.com\/channel/.test(reply)) {
@@ -547,6 +583,7 @@ async function handleMessage(msg, opts) {
     if (reply) await sock.sendMessage(jid, { text: reply }, isGroup ? { quoted: msg } : undefined);
     if (tokens.menu) await handleCommand({ sock, msg, jid, isGroup, text: '/menu', sender, senderPn, pushName }).catch(() => {});
     if (tokens.image) await generateAndSendImage(sock, jid, tokens.image, msg).catch(() => false);
+    if (tokens.voice) await generateAndSendVoice(sock, jid, tokens.voice, msg).catch(() => false);
     if (tokens.channel) await sock.sendMessage(jid, {
       text: 'ð£ Ma chaine : https://whatsapp.com/channel/0029VbEqmgRKmCPPk7HNz332',
     }, isGroup ? { quoted: msg } : undefined).catch(() => {});
@@ -646,6 +683,7 @@ app.get('/diag', (req, res) => {
     contacts: contactIds.size,
     groupIntro: groupIntro.length,
     features: featureStats,
+    voices: voiceDiag(),
     recent,
     inbound: inbound.slice(-40),
     waLogs: waLogs.slice(-30),
@@ -685,6 +723,7 @@ app.get('/debug', async (req, res) => {
     inbound: inbound.slice(-40),
     waLogs: waLogs.slice(-30),
     images: imageDiag(),
+    voices: voiceDiag(),
   });
 });
 
