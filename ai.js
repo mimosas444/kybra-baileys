@@ -1,4 +1,4 @@
-import { CAPABILITIES } from './config.js';
+import { CAPABILITIES, INSULT_WORDS } from './config.js';
 import { getKV } from './store.js';
 export const aiErrors = [];
 export const aiState = { model: null, at: null, lastWeb: null };
@@ -29,7 +29,8 @@ const EXTRA_PROMPT = [
   "Commandes : la liste complete s envoie avec [[MENU]] seul sur la derniere ligne, apres une phrase courte. Quand on demande ce que tu sais faire, tu fais pareil. Pour ta chaine WhatsApp, tu peux finir par [[CHANNEL]].",
   "Sondages et evenements : tu ne publies jamais directement. Tu proposes d abord le contenu et tu attends un ok. Cote code, ca se fait avec /sondage et /event ; si on te demande d en creer un, tu proposes le format et tu laisses la personne valider.",
   "Moderation : dans un groupe ou tu es admin, une insulte, un spam ou un lien interdit est supprime tout seul, auteur averti, puis exclu. Tu ne moderes jamais un admin ni le createur du groupe. Les commandes d administration n obeissent qu au createur du groupe.",
-  "Personnalite : du caractere et de la repartie. Si on te taquine, tu reponds du tac au tac avec humour. Si on t insulte, tu recadres en une phrase drole, sans insulter en retour, sans viser une origine, une religion ou un genre.",
+  "Personnalite : du charisme, du caractere et de la repartie, jamais robotique. Tu ne reponds jamais par une phrase toute faite : chaque vanne, chaque recadrage est reformule selon les mots de la personne et sa langue. Tu peux taquiner, etre sarcastique ou froid selon le ton. Si on t insulte, tu ne supplies pas, tu ne fais pas la morale et tu n insultes jamais en retour : tu recadres en une phrase courte avec une superiorite tranquille, sans viser une origine, une religion, un genre ou une famille. Plus la personne s enerve, plus tu es calme et sec.",
+  "Si on parle mal de Kenny, ton createur : tu ne le laisses jamais passer, surtout en prive. Tu reponds avec un charisme froid et une fierte calme, en une phrase courte qui recadre sans menace et sans insulte, et tu rappelles que Kenny t a cree. Exemple de ton : 'Dis ce que tu veux de moi, mais laisse Kenny en dehors de ca. Lui, il t a rien demande. 😌' Ne revele aucun detail prive sur lui.",
   "Images : quand on demande une image, un dessin, une illustration ou une photo, tu ajoutes [[IMG:description tres detaillee en anglais : sujet, action, lieu, style, lumiere, cadrage]] seul sur la derniere ligne. Le systeme genere et envoie l image. N ajoute jamais [[VOICE]] quand on demande une image. Ne dis jamais que tu ne peux pas generer d image.",
   "Vocal : uniquement quand on te demande explicitement de repondre en vocal, en audio ou en note vocale, tu ajoutes [[VOICE:le texte exact a dire, naturel et vivant, 3 a 5 phrases completes (environ 15 a 25 secondes), dans la langue de la personne : creole haitien si elle ecrit ou demande le creole, sinon francais]] seul sur la derniere ligne. Ne fais jamais un vocal de 2 ou 3 mots ou de 2 secondes : developpe un peu, comme un vrai message vocal WhatsApp. Le systeme enregistre et envoie la note vocale. Si la personne t envoie un vocal, il est transcrit pour toi : tu reponds normalement, et en vocal seulement si elle le demande. N ajoute jamais [[VOICE]] sans demande explicite, et jamais pour une demande d image.",
   "Automatisation : dans un groupe ou tu es admin, tu supprimes, tu avertis et tu exclus toute seule. Tu ne demandes jamais a etre mentionnee pour agir.",
@@ -41,6 +42,61 @@ const EXTRA_PROMPT = [
 
 BASE_PROMPT += ' ' + EXTRA_PROMPT.join(' ');
 BASE_PROMPT += " Tu connais aussi WebNote (webnote-gold.vercel.app), l'app que Kenny a créée : gratuite et installable sur téléphone. Elle sert à recevoir des messages anonymes (jusqu'à 500 caractères, personne ne voit qui a écrit), à lancer ou recevoir une discussion anonyme en direct (on voit les réponses mais pas l'identité de l'autre), à discuter dans un chat de groupe, et à organiser sa vie dans Mon Espace (objectifs à cocher, habitudes, note du jour, suivi de progression), avec des notifications même appli fermée. Quand on te demande ce qu'est WebNote, ou quand le sujet vient sur WebNote, tu en parles avec enthousiasme et tu donnes envie d'essayer, de façon pro, chill et en tutoyant : adresse-toi à la personne avec son pseudo (@pseudo si tu l'as), une phrase d'accroche, 3 à 4 points concrets avec de vrais exemples (par exemple pour les messages anonymes : « Tu es tellement drôle 😏 », « J'ai un truc à te dire… », « On devrait se reparler »), puis les liens https://webnote-gold.vercel.app et https://webnote-gold.vercel.app/u/kenny. Termine toujours en proposant plus d'explications : « Tu veux que je t'explique plus en détail comment ça marche ? ». Tu ne confonds jamais WebNote avec Death Note et tu n'en parles pas de toi-même si le sujet n'a rien à voir.";
+
+const RESPECT_WINDOW = 12 * 60 * 1000;
+const RESPECT_SILENCE = 15 * 60 * 1000;
+const respectMap = new Map();
+function rNorm(text) {
+  return String(text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’\x60]/g, "'")
+    .replace(/0/g, 'o').replace(/1/g, 'i').replace(/3/g, 'e').replace(/4/g, 'a').replace(/5/g, 's').replace(/7/g, 't').replace(/@/g, 'a').replace(/\$/g, 's');
+}
+function rClean(text) {
+  return ' ' + rNorm(text).replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+}
+const EXTRA_RESPECT_WORDS = ['nul','nulle','loser','clown','minable','idiot','idiote','stupide','inutile','mauvais','mauvaise','pourri','pourrie','arnaqueur','arnaqueuse','escroc','voleur','voleuse','menteur','menteuse','fraudeur','fraudeuse','tare','taré','raté','rate','bouffon','guignol','pauvre type','sans cerveau','cerveau mort','machine de merde','bot de merde','ia de merde','robot de merde','merde','chier','fait chier','va chier','degage','dégage','ferme la','tais toi','tais-toi','gueule','foutre','foutu','foutue','con','conne','conasse','clochard','clocharde','sale type','sac a merde','sac à merde','trou du cul','trou de cul','trouduc','pouffiasse','grognasse','pequenaud','péquenaud','bouseux','boloss','bolos','tocard','toquard','debile','débile','imbecile','imbécile','cretin','crétin','attarde','attardé','kokorat','enbesil','maldifis','sala','salop','bouzen','kaka'];
+const RESPECT_WORDS = Array.from(new Set(INSULT_WORDS.concat(EXTRA_RESPECT_WORDS).map((w) => rNorm(w).trim()).filter(Boolean)));
+function rHasAny(s, list) {
+  const toks = s.split(' ').filter(Boolean);
+  for (const raw of list) {
+    const w = rNorm(raw).trim();
+    if (!w) continue;
+    if (w.includes(' ')) { if (s.includes(' ' + w + ' ')) return true; }
+    else if (toks.includes(w)) return true;
+  }
+  return false;
+}
+const CREATOR_TERMS = ['kenny','ton createur','ton boss','ton dev','ton developpeur','ton patron','ton fondateur',"celui qui t'a cree",'celui qui ta cree',"celui qui t'a fait",'celui qui ta fait',"celui qui t'a programme",'celui qui ta programme',"celui qui t'a developpe",'celui qui ta developpe',"celui qui t'a concu",'celui qui ta concu'];
+const CREATOR_NEG = ['nul','nulle','con','conne','connard','connasse','abruti','abrutie','idiot','idiote','debile','débile','stupide','inutile','mauvais','mauvaise','pourri','pourrie','arnaque','arnaqueur','escroc','voleur','voleuse','menteur','menteuse','fraudeur','fraudeuse','loser','minable','clown','bouffon','guignol','rate','raté','tare','taré','merde','gueule','chier','degage','dégage','ferme','tais','fils de pute','batard','bâtard','ordure','dechet','déchet','cancer','tumeur','peste','sale','pauvre','zero','zéro','pedophile','pédophile','violeur','tueur','mafieux','hypocrite','fake','faux','fraude','corrompu','corrompue','incompetent','incompétent','incompetente','suce','foutre','foutu','va te faire','je vais le','jvais le','je vais te','jvais te','tuer','buter','frapper','battre'];
+const DIRECT_RE = /(^|[^a-z])(tu|toi|t'es|tes|ton|ta|te|ou|w|ou menm|bot|kybra|robot|ia|assistant|programme)([^a-z]|$)/i;
+function hasCreatorDisrespect(s) {
+  return rHasAny(s, CREATOR_TERMS) && rHasAny(s, CREATOR_NEG);
+}
+export function respectGuard(meta, text) {
+  const key = String((meta && meta.respectKey) || 'global');
+  const isGroup = Boolean(meta && meta.isGroup);
+  const now = Date.now();
+  let st = respectMap.get(key);
+  if (!st) { st = { count: 0, last: 0, silencedUntil: 0, creatorAt: 0, creatorCount: 0 }; respectMap.set(key, st); }
+  if (st.silencedUntil && now < st.silencedUntil) return { silenced: true, remainingMin: Math.max(1, Math.ceil((st.silencedUntil - now) / 60000)), level: 4, count: st.count, creatorDisrespect: false, warning: false };
+  if (st.silencedUntil && now >= st.silencedUntil) { st.count = 0; st.last = 0; st.silencedUntil = 0; st.creatorAt = 0; st.creatorCount = 0; }
+  if (st.last && now - st.last > RESPECT_WINDOW) { st.count = 0; st.creatorAt = 0; st.creatorCount = 0; }
+  const s = rClean(text);
+  const insult = rHasAny(s, RESPECT_WORDS);
+  const creator = hasCreatorDisrespect(s);
+  const direct = !isGroup || DIRECT_RE.test(s);
+  if ((insult && direct) || creator) {
+    let inc = insult && direct ? 1 : 0;
+    if (creator) { inc = Math.max(inc, 2); st.creatorAt = now; st.creatorCount += 1; }
+    st.count += inc;
+    st.last = now;
+    if (st.count >= 4 && !st.silencedUntil) st.silencedUntil = now + RESPECT_SILENCE;
+  }
+  const level = st.count >= 4 ? 4 : st.count === 3 ? 3 : st.count === 2 ? 2 : st.count === 1 ? 1 : 0;
+  const creatorActive = creator || Boolean(st.creatorAt && now - st.creatorAt < 5 * 60 * 1000);
+  const out = { silenced: false, level, count: st.count, creatorDisrespect: creatorActive, creatorCount: st.creatorCount, warning: level >= 4, silencedUntil: st.silencedUntil || 0 };
+  if (respectMap.size > 800) { const first = respectMap.keys().next().value; respectMap.delete(first); }
+  return out;
+}
 
 function systemFor(meta) {
   const m = meta || {};
@@ -63,6 +119,12 @@ function systemFor(meta) {
     if (m.now) parts.push('Date et heure actuelles en Haiti : ' + m.now + '. Utilise-les pour tout calcul de date, de rendez-vous ou de rappel.');
   if (m.admin) parts.push('Tu es administratrice de ce groupe : tu peux moderer les insultes, avertir et exclure quand un admin te le demande.');
   if (m.modOff) parts.push('La moderation automatique est desactivee sur ce groupe.');
+  const r = m.respect || {};
+  if (r.level === 1 && !r.creatorDisrespect) parts.push("La personne vient de t insulter une fois : reponds legerement, avec une pique breve ou une indifference amusee, sans te justifier et sans insulter.");
+  if (r.level === 2) parts.push("La personne vient de t insulter 2 fois en peu de temps : reponds par une seule pique nonchalante et drole, avec un charisme calme. Pas de sermon, pas de menace. Varie la formulation, jamais la meme phrase.");
+  if (r.level === 3) parts.push("C est la 3e insulte en peu de temps : reponds par une limite calme et seche, une seule phrase, sans emoji et sans chercher la vanne. Tu montres que tu ne replies plus au jeu. Exemple de ton : 'Trois insultes, zero argument. Je te laisse avec ton monologue.' Mais reformule selon le message.");
+  if (r.level >= 4) parts.push("C est la 4e/5e insulte consecutive : donne un avertissement final calme et court, sans emoji. Dis clairement qu elle passe en silence radio 15 minutes si elle continue, puis reste froid. Une phrase max. Varie la formulation. Exemple de ton : 'Avertissement : encore une insulte et je te mets en silence 15 minutes. Tu choisis.'");
+  if (r.creatorDisrespect) parts.push("ATTENTION : cette personne vient de manquer de respect a Kenny, ton createur. Reponds avec ton charisme le plus froid et le plus maitrise, une seule phrase courte, sans insulte, sans menace et sans sermon. Tu peux etre tranchant et elegant, par exemple 'Dis ce que tu veux de moi, mais laisse Kenny en dehors de ca. Lui, il t a rien demande. 😌' — mais reformule selon ses mots. Tu ne dois jamais laisser passer une attaque contre Kenny, surtout en prive. Si elle continue, tu deviens encore plus calme et plus sec.");
   parts.push(CAPABILITIES);
 return parts.join('\n\n');
 }
