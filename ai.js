@@ -308,6 +308,71 @@ async function askKilo(history, text, meta) {
   return null;
 }
 
+// ---------- Fournisseurs OpenAI-compatibles en secours : OpenRouter, Cerebras, Mistral, Cloudflare Workers AI ----------
+async function askOpenAICompat(provider, url, keys, models, history, text, meta, extraHeaders) {
+  if (!keys.length) { note(provider + ' key missing'); return null; }
+  const messages = [{ role: 'system', content: systemFor(meta) }]
+    .concat((history || []).slice(-10).map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content || '').slice(0, 1200) })))
+    .concat([{ role: 'user', content: String(text || '').slice(0, 2000) }]);
+  for (const model of models) {
+    const ck = provider + ':' + model;
+    if (cooling(ck)) continue;
+    for (const key of keys) {
+      try {
+        const r = await fetch(url, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', ...(extraHeaders || {}) },
+          body: JSON.stringify({ model, messages, temperature: 0.8, max_tokens: 900 }),
+          signal: AbortSignal.timeout(35000),
+        });
+        if (r.ok) {
+          const j = await r.json();
+          const msg = ((j.choices || [])[0] || {}).message || {};
+          const out = String(msg.content || '').trim();
+          if (out) { aiState.model = provider + ':' + (j.model || model); aiState.at = new Date().toISOString(); return out.slice(0, 1800); }
+          continue;
+        }
+        const body = (await r.text().catch(() => '')).slice(0, 180);
+        note(provider + ' ' + r.status + ' ' + model + ' ' + body);
+        if (r.status === 404 || r.status === 400) { cool(ck, 6 * 3600 * 1000, provider + ' dead'); break; }
+        if (r.status === 429) {
+          const daily = /per day|RPD|daily/i.test(body);
+          cool(ck, daily ? 60 * 60 * 1000 : 60 * 1000, provider + ' quota');
+          break;
+        }
+        if (r.status === 401 || r.status === 403) break;
+      } catch (e) { note(provider + ' exception ' + model + ' ' + e.message); }
+    }
+  }
+  return null;
+}
+
+async function askOpenRouter(history, text, meta) {
+  const keys = [process.env.OPENROUTER_API_KEY, process.env.OPENROUTER_API_KEY_2].filter(Boolean);
+  const models = Array.from(new Set([process.env.OPENROUTER_MODEL || '', 'openrouter/free', 'z-ai/glm-5.3:free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'google/gemma-4-31b-it:free', 'google/gemma-4-26b-a4b-it:free', 'recursive/flint-v1.1:free'].filter(Boolean)));
+  return askOpenAICompat('openrouter', 'https://openrouter.ai/api/v1/chat/completions', keys, models, history, text, meta, { 'HTTP-Referer': 'https://webnote-gold.vercel.app', 'X-Title': 'Kybra' });
+}
+
+async function askCerebras(history, text, meta) {
+  const keys = [process.env.CEREBRAS_API_KEY, process.env.CEREBRAS_API_KEY_2].filter(Boolean);
+  const models = Array.from(new Set([process.env.CEREBRAS_MODEL || '', 'qwen-3.8-27b', 'gpt-oss-120b', 'inkling-2-small'].filter(Boolean)));
+  return askOpenAICompat('cerebras', 'https://api.cerebras.ai/v1/chat/completions', keys, models, history, text, meta);
+}
+
+async function askMistral(history, text, meta) {
+  const keys = [process.env.MISTRAL_API_KEY, process.env.MISTRAL_API_KEY_2].filter(Boolean);
+  const models = Array.from(new Set([process.env.MISTRAL_MODEL || '', 'mistral-small-latest', 'ministral-8b-latest', 'open-mistral-nemo'].filter(Boolean)));
+  return askOpenAICompat('mistral', 'https://api.mistral.ai/v1/chat/completions', keys, models, history, text, meta);
+}
+
+async function askCloudflare(history, text, meta) {
+  const acc = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const tok = process.env.CLOUDFLARE_API_TOKEN;
+  if (!acc || !tok) return null;
+  const models = Array.from(new Set([process.env.CLOUDFLARE_LLM_MODEL || '', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/qwen/qwen3-30b-a3b-fp8'].filter(Boolean)));
+  return askOpenAICompat('cloudflare', 'https://api.cloudflare.com/client/v4/accounts/' + acc + '/ai/v1/chat/completions', [tok], models, history, text, meta);
+}
+
 export async function aiReply(history, text, meta) {
   const m = Object.assign({}, meta || {});
   try {
@@ -318,6 +383,14 @@ export async function aiReply(history, text, meta) {
   if (g) return g;
   const q = await askGroq(history, text, m);
   if (q) return q;
+  const cf = await askCloudflare(history, text, m);
+  if (cf) return cf;
+  const or = await askOpenRouter(history, text, m);
+  if (or) return or;
+  const ce = await askCerebras(history, text, m);
+  if (ce) return ce;
+  const mi = await askMistral(history, text, m);
+  if (mi) return mi;
   const k = await askKilo(history, text, m);
   if (k) return k;
   return null;
