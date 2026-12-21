@@ -188,7 +188,7 @@ async function start() {
       logger: pino({ level: 'warn' }, { write(chunk) {
         try {
           const j = JSON.parse(String(chunk));
-          const m = String(j.msg || '') + (j.err && j.err.message ? ' | ' + j.err.message : '');
+          const m = String(j.msg || '') + (j.attrs && j.attrs.error ? ' code=' + j.attrs.error : '') + (j.err && j.err.message ? ' | ' + j.err.message : '');
           if (m) { waLogs.push(new Date().toISOString() + ' ' + m.slice(0, 300)); if (waLogs.length > 60) waLogs.shift(); }
         } catch (e) {}
       } }),
