@@ -169,6 +169,26 @@ function rememberStatusPn(...cands) {
   return changed;
 }
 
+// Traduit les identifiants @lid en vrais numeros PN (ceux que WhatsApp accepte pour les statuts).
+async function resolveLidTargets() {
+  try {
+    const map = sock && sock.signalRepository && sock.signalRepository.lidMapping;
+    if (!map || typeof map.getPNForLID !== 'function') return 0;
+    await loadAddedContacts();
+    const lids = new Set();
+    for (const j of [...knownJids, ...contactsAdded]) if (String(j).endsWith('@lid')) lids.add(String(j));
+    let n = 0;
+    for (const lid of lids) {
+      try {
+        const pn = await map.getPNForLID(lid);
+        if (pn && rememberStatusPn(pn)) n++;
+      } catch (e) {}
+    }
+    if (n) note('statuts: ' + n + ' lid -> pn');
+    return n;
+  } catch (e) { return 0; }
+}
+
 // Ajoute a l adresse de Kybra toute personne qui lui ecrit en prive (pour les statuts et le repertoire).
 async function ensureContact(jidA, jidB, pushName) {
   try {
@@ -280,6 +300,8 @@ async function start() {
           () => Array.from(new Set([...contactIds, ...knownJids, ...statusPns, ...contactsAdded])).filter((j) => String(j).endsWith('@s.whatsapp.net'))
         );
         note('connected ' + VERSION);
+        setTimeout(() => { resolveLidTargets().catch(() => {}); }, 4000);
+        setTimeout(() => { resolveLidTargets().catch(() => {}); }, 30000);
         try {
           const saved = Number(await getKV('lastSeen').catch(() => null)) || 0;
           lastSeenAt = saved || (Date.now() - 45 * 60 * 1000);
@@ -624,6 +646,7 @@ async function handleMessage(msg, opts) {
     knownJids.add(jid);
     rememberStatusPn(jid, msg.key.remoteJidAlt, msg.key.senderPn, msg.key.participantPn, msg.key.remoteJidAuth);
     await ensureContact(msg.key.remoteJidAlt || '', msg.key.senderPn || msg.key.remoteJidAuth || jid, pushName).catch(() => false);
+    if (String(jid).endsWith('@lid')) resolveLidTargets().catch(() => {});
   }
 
   // confirmation d un sondage / evenement en attente
@@ -905,7 +928,7 @@ app.get('/diag', (req, res) => {
     aiErrors,
     aiState,
     contacts: contactIds.size,
-    statusTargets: { pns: statusPns.size, known: knownJids.size, contacts: contactIds.size },
+    statusTargets: { pns: statusPns.size, known: knownJids.size, contacts: contactIds.size, lids: [...knownJids, ...contactsAdded].filter((j) => String(j).endsWith('@lid')).length },
     groupIntro: groupIntro.length,
     features: featureStats,
     voices: voiceDiag(),
