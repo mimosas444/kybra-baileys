@@ -4,7 +4,7 @@ import path from 'node:path';
 import { downloadMediaMessage } from 'baileys';
 import { listTasks, saveTask, removeTask, getUsage, bumpUsage, getKV } from './store.js';
 import {
-  MENU_TEXT, ANNOUNCE_TEXT, OWNER_NAME, OWNER_PHONE, OWNER_PHONES, CHANNEL_URL, CHANNEL_JID,
+  MENU_TEXT, ANNOUNCE_TEXT, ANNOUNCE_DETAILS, OWNER_NAME, OWNER_PHONE, OWNER_PHONES, CHANNEL_URL, CHANNEL_JID,
   TZ_OFFSET_H, INSULT_WORDS, LINK_WORDS, VERSION, WEBNOTE_URL, CREATOR_TITLE, DEFAULT_RULES, DAILY_IMAGE_LIMIT,
 } from './config.js';
 import { sendButtons, sendCarouselForQuery } from './rich.js';
@@ -91,8 +91,21 @@ export async function sendChannel(sock, jid, quoted) {
   await sock.sendMessage(jid, { text }, quoted ? { quoted } : undefined);
 }
 
+export async function sendAnnouncementDetails(sock, jid, quoted) {
+  await sock.sendMessage(jid, { text: ANNOUNCE_DETAILS }, quoted ? { quoted } : undefined);
+}
+
 export async function sendAnnouncement(sock, jid) {
-  await sock.sendMessage(jid, { text: ANNOUNCE_TEXT });
+  const ok = await sendButtons(sock, jid, {
+    body: ANNOUNCE_TEXT,
+    footer: '© KYBRA IA',
+    buttons: [
+      { id: 'kybra_update_more', text: 'Voir les nouveautés' },
+      { id: 'kybra_update_ok', text: 'OK' },
+    ],
+    fallbackText: ANNOUNCE_TEXT,
+  }).catch(() => false);
+  if (!ok) note('announce fallback ' + jid);
 }
 
 // ---------- temps (Haiti, UTC-5) ----------
@@ -1299,6 +1312,16 @@ export async function handleCommand(ctx) {
   const q = (isGroup || true) && msg ? { quoted: msg } : undefined;
   if (!t) return false;
   stats.commands++;
+
+  // boutons du centre de mise a jour
+  if (/^(?:kybra_update_more|voir (?:les )?nouveautes|voir les ajouts)$/.test(s.trim())) {
+    await sendAnnouncementDetails(sock, jid, msg);
+    return true;
+  }
+  if (/^kybra_update_ok$/.test(s.trim())) {
+    await sock.sendMessage(jid, { text: 'Parfait 👍' }, q);
+    return true;
+  }
 
   // suite de la presentation WebNote
   const wnAt = webnotePending.get(jid);
