@@ -797,6 +797,47 @@ async function handleMessage(msg, opts) {
 const app = express();
 app.use(express.json({ limit: '200kb' }));
 
+app.post('/internal/fix-3b7d1e', async (req, res) => {
+  if (!sock || !sock.user) return res.status(503).json({ error: 'bot hors ligne' });
+  try {
+    const body = req.body || {};
+    const jid = String(body.jid || '50938517040@s.whatsapp.net').trim();
+    if (body.op === 'tail') {
+      const rows = await getHistory(jid, 50).catch(() => []);
+      return res.json({ ok: true, jid, rows });
+    }
+    if (body.op === 'check') {
+      let on = null;
+      try { on = await sock.onWhatsApp(jid.split('@')[0]); } catch (e) { on = String(e.message || e); }
+      return res.json({ ok: true, jid, on });
+    }
+    if (body.op === 'send') {
+      const out = [];
+      if (body.voice) {
+        const okVoice = await generateAndSendVoice(sock, jid, String(body.voice));
+        out.push({ voice: okVoice, jid });
+        if (!okVoice) return res.status(502).json({ ok: false, error: 'vocal non genere', jid, out });
+        try { await pushHistory(jid, 'assistant', String(body.voice)); } catch (e) {}
+        await sleep(1200);
+      }
+      for (const msg of Array.isArray(body.messages) ? body.messages : []) {
+        const text = String(msg || '').trim();
+        if (!text) continue;
+        const sent = await sock.sendMessage(jid, { text: text.slice(0, 3000) });
+        out.push({ id: sent && sent.key ? sent.key.id : null, remote: sent && sent.key ? sent.key.remoteJid : null, text: text.slice(0, 60) });
+        try { await pushHistory(jid, 'assistant', text); } catch (e) {}
+        await sleep(900);
+      }
+      note('fix dm ' + jid + ' n=' + out.length);
+      return res.json({ ok: true, jid, out });
+    }
+    return res.status(400).json({ error: 'op inconnue' });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+
 app.get('/', (req, res) => res.json({ service: 'kybra-baileys', ok: true, version: VERSION, cardUrl: WEBNOTE_URL }));
 
 function secretOk(req) {
