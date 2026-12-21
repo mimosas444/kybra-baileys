@@ -661,6 +661,10 @@ export async function collectCards(rawQuery) {
       return await videoCards(q.replace(url, ' '));
     }
     if (intent === 'product' || site && site.shop && /\/(produit|product|products|shop|boutique|item|dp)\b/i.test(url)) {
+      if (site && site.key === 'wyk') {
+        const w = await wykProductCards(topicForProduct(q) || q);
+        if (w.length) return w;
+      }
       const pc = await siteProductCards(url, q);
       if (pc.length) return pc;
     }
