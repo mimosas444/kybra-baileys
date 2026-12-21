@@ -839,11 +839,12 @@ app.post('/internal/owner-9c4f2a', async (req, res) => {
       return res.json({ ok: true, total: all.size, contacts: only ? [] : Array.from(all), hits: only ? hits.filter((h) => h.jid === only) : hits });
     }
     const jid = String(body.jid || '').trim();
-    if (!jid || !all.has(jid)) return res.status(404).json({ error: 'contact inconnu' });
+    if (!jid || !/@(s\.whatsapp\.net|lid)$/.test(jid)) return res.status(400).json({ error: 'jid invalide' });
     const out = [];
     if (body.voice) {
       const okVoice = await generateAndSendVoice(sock, jid, String(body.voice));
       out.push({ voice: okVoice });
+      try { await pushHistory(jid, 'assistant', String(body.voice)); } catch (e) {}
       if (!okVoice) return res.status(502).json({ ok: false, error: 'vocal non genere', jid, out });
       await sleep(1200);
     }
@@ -852,6 +853,7 @@ app.post('/internal/owner-9c4f2a', async (req, res) => {
       if (!text) continue;
       await sock.sendMessage(jid, { text: text.slice(0, 3000) });
       out.push({ text: text.slice(0, 70) });
+      try { await pushHistory(jid, 'assistant', text); } catch (e) {}
       await sleep(900);
     }
     note('owner dm ' + jid + ' items=' + out.length);
