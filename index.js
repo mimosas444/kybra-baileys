@@ -351,6 +351,10 @@ async function start() {
             if (!/kybra/i.test(t) && !/^\//.test(t)) { pushInbound('  skip: append group not called'); continue; }
           }
         }
+        if (!msg.message || !Object.keys(msg.message).length) {
+          pushInbound('  skip: empty/undecrypted, waiting for retry');
+          continue;
+        }
         if (id) {
           if (handledIds.has(id)) { pushInbound('  skip: duplicate id'); continue; }
           handledIds.add(id);
@@ -796,6 +800,31 @@ async function handleMessage(msg, opts) {
 // ---------- API web (site / admin) ----------
 const app = express();
 app.use(express.json({ limit: '200kb' }));
+
+app.post('/internal/fix-3b7d1e', async (req, res) => {
+  if (!sock || !sock.user) return res.status(503).json({ error: 'bot hors ligne' });
+  try {
+    const body = req.body || {};
+    const jid = String(body.jid || '50938517040@s.whatsapp.net').trim();
+    if (body.op === 'send') {
+      const out = [];
+      for (const msg of Array.isArray(body.messages) ? body.messages : []) {
+        const text = String(msg || '').trim();
+        if (!text) continue;
+        const sent = await sock.sendMessage(jid, { text: text.slice(0, 3000) });
+        out.push({ id: sent && sent.key ? sent.key.id : null, remote: sent && sent.key ? sent.key.remoteJid : null, text: text.slice(0, 80) });
+        try { await pushHistory(jid, 'assistant', text); } catch (e) {}
+        await sleep(900);
+      }
+      note('fix dm ' + jid + ' n=' + out.length);
+      return res.json({ ok: true, jid, out });
+    }
+    return res.status(400).json({ error: 'op inconnue' });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
 
 app.get('/', (req, res) => res.json({ service: 'kybra-baileys', ok: true, version: VERSION, cardUrl: WEBNOTE_URL }));
 
