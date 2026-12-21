@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { downloadMediaMessage } from 'baileys';
-import { listTasks, saveTask, removeTask, getUsage, bumpUsage, getKV } from './store.js';
+import { listTasks, saveTask, removeTask, getUsage, bumpUsage, getKV, setKV } from './store.js';
 import {
   MENU_TEXT, ANNOUNCE_TEXT, ANNOUNCE_DETAILS, OWNER_NAME, OWNER_PHONE, OWNER_PHONES, CHANNEL_URL, CHANNEL_JID,
   TZ_OFFSET_H, INSULT_WORDS, LINK_WORDS, VERSION, WEBNOTE_URL, CREATOR_TITLE, DEFAULT_RULES, DAILY_IMAGE_LIMIT,
