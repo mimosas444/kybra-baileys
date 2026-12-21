@@ -1354,7 +1354,7 @@ export async function handleCommand(ctx) {
   }
 
   // carrousel web : /carousel <sujet ou lien>
-  let cc = t.match(/^\/(?:carousel|carrousel|cartes|carte|cards?)\s+([\s\S]+)$/i);
+  let cc = t.match(/^(?:\/(?:carousel|carrousel|cartes|carte|cards?)|\b(?:carousel|carrousel))\b[\s:,-]+([\s\S]+)$/i);
   if (cc) {
     try { await sock.sendPresenceUpdate('composing', jid); } catch (e) {}
     await sock.sendMessage(jid, { text: '🔎 Je cherche et je prépare les cartes…' }, q);
