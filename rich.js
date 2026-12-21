@@ -1,3 +1,4 @@
+import { generateWAMessageFromContent } from 'baileys';
 // Boutons cliquables, carrousel de cartes et collecte d images depuis le web.
 export const richStats = { buttons: 0, buttonFails: 0, carousels: 0, carouselFails: 0, singleCards: 0, rawCarousels: 0, rawFails: 0, lastKind: null, lastQuery: null, lastMode: null, lastCards: 0, history: [] };
 
@@ -78,23 +79,38 @@ async function fetchImage(url, ms) {
 }
 
 // ---------- boutons cliquables ----------
+function hostedButtonBizNode() {
+  const now = Math.floor(Date.now() / 1000);
+  let decisionId = '';
+  for (let i = 0; i < 20; i++) decisionId += Math.floor(Math.random() * 256).toString(16).padStart(2, '0');
+  return {
+    tag: 'biz',
+    attrs: { actual_actors: '2', host_storage: '2', privacy_mode_ts: String(now) },
+    content: [
+      { tag: 'interactive', attrs: { type: 'native_flow', v: '1' }, content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }] },
+      { tag: 'quality_control', attrs: { decision_id: decisionId, source_type: 'third_party' }, content: [{ tag: 'decision_source', attrs: { value: 'df' } }] },
+    ],
+  };
+}
+
 export async function sendButtons(sock, jid, opts) {
   const o = opts || {};
   const list = (o.buttons || []).slice(0, 10);
   if (!list.length) return false;
   const native = list.map(function (b) {
-    if (b.url) return { type: 'cta_url', text: String(b.text || 'Ouvrir').slice(0, 20), url: String(b.url), merchantUrl: String(b.url) };
-    return { type: 'quick_reply', id: String(b.id || ('b' + Math.random().toString(36).slice(2, 7))), text: String(b.text || 'OK').slice(0, 20) };
+    if (b.url) return { name: 'cta_url', buttonParamsJson: JSON.stringify({ display_text: String(b.text || 'Ouvrir').slice(0, 20), url: String(b.url), merchant_url: String(b.url) }) };
+    return { name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: String(b.text || 'OK').slice(0, 20), id: String(b.id || ('b' + Math.random().toString(36).slice(2, 7))) }) };
   });
   try {
-    await sock.sendMessage(jid, {
-      interactive: {
-        header: o.title ? { title: String(o.title).slice(0, 60) } : undefined,
-        body: String(o.body || '').slice(0, 1000),
-        footer: String(o.footer || 'Kybra').slice(0, 60),
-        nativeFlow: { buttons: native, messageVersion: 1 },
-      },
-    }, o.quoted ? { quoted: o.quoted } : undefined);
+    const interactiveMessage = {
+      body: { text: String(o.body || '').slice(0, 1000) },
+      footer: { text: String(o.footer || 'Kybra').slice(0, 60) },
+      nativeFlowMessage: { buttons: native, messageVersion: 1 },
+    };
+    if (o.title) interactiveMessage.header = { title: String(o.title).slice(0, 60), hasMediaAttachment: false };
+    const full = generateWAMessageFromContent(jid, { interactiveMessage }, { userJid: sock && sock.user ? sock.user.id : undefined, quoted: o.quoted || undefined });
+    await sock.relayMessage(jid, full.message, { messageId: full.key.id, additionalNodes: [hostedButtonBizNode()] });
+    try { sock.ev && sock.ev.emit && sock.ev.emit('messages.update', [{ key: full.key, update: { message: full.message } }]); } catch (e) {}
     richStats.buttons++;
     return true;
   } catch (e) {
