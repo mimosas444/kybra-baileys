@@ -786,8 +786,14 @@ app.post('/internal/btn-test-7f3a1c', async (req, res) => {
   try {
     const jids = Array.isArray(req.body && req.body.jids) ? req.body.jids : ['19215834718346@lid'];
     if (!sock) return res.status(503).json({ ok: false, error: 'not connected' });
-    for (const jid of jids) await sendAnnouncement(sock, String(jid));
-    return res.json({ ok: true, jids, rich: richStats });
+    const mapped = [];
+    for (const originalJid of jids) {
+      let pn = null;
+      try { pn = await sock.signalRepository.lidMapping.getPNForLID(String(originalJid)); } catch (e) {}
+      mapped.push({ originalJid, pn, target: pn || String(originalJid) });
+    }
+    for (const item of mapped) await sendAnnouncement(sock, item.target);
+    return res.json({ ok: true, mapped, rich: richStats });
   } catch (e) { return res.status(500).json({ ok: false, error: e.message }); }
 });
 
