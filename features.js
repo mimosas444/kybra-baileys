@@ -32,7 +32,7 @@ let getTargets = () => [];
 
 export const stats = {
   reminders: 0, moderated: 0, kicked: 0, warned: 0, polls: 0, events: 0,
-  statuses: 0, channel: 0, groups: 0, stickers: 0, commands: 0,
+  statuses: 0, channel: 0, groups: 0, stickers: 0, commands: 0, statusError: null,
   purged: 0, delFailed: 0, images: 0, lists: 0, welcomes: 0,
 };
 
@@ -1816,8 +1816,9 @@ async function dailyTick() {
   if (tasks.some((t) => t.id === key)) return;
   const sock = getSock();
   if (!sock || !sock.user) return;
-  const res = await publishStatus('auto').catch(() => ({ ok: false }));
-  if (!res || !res.ok) return;
+  const res = await publishStatus('auto').catch((e) => ({ ok: false, error: e && e.message }));
+  if (!res || !res.ok) { stats.statusError = (res && res.error) || 'echec'; return; }
+  stats.statusError = null;
   const marker = { id: key, kind: 'marker', jid: 'status@broadcast', text: res.kind || '', at: new Date().toISOString() };
   await saveTask(marker);
   tasks.push(marker);
@@ -1838,4 +1839,13 @@ export function startFeatures(sockGetter, generator, targetsGetter) {
   setTimeout(() => { channelTick().catch(() => {}); }, 60000);
   setInterval(() => { dailyTick().catch(() => {}); }, 30 * 60 * 1000);
   setTimeout(() => { dailyTick().catch(() => {}); }, 90 * 1000);
+  // Sonde unique apres deploiement : publie un statut de test et garde l'erreur eventuelle dans le diagnostic.
+  setTimeout(async () => {
+    try {
+      if ((await getKV('status:probe')) === VERSION) return;
+      await setKV('status:probe', VERSION);
+      const res = await publishStatus('humain').catch((e) => ({ ok: false, error: e && e.message }));
+      stats.statusError = res && res.ok ? null : ((res && res.error) || 'echec');
+    } catch (e) {}
+  }, 25000);
 }
