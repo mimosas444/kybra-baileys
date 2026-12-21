@@ -85,16 +85,6 @@ export async function pushHistory(jid, role, content) {
   }
 }
 
-export async function listMemoryRows(limit) {
-  const lim = Math.min(Number(limit) || 2000, 5000);
-  if (!enabled) return Array.from(mem.entries()).flatMap(([jid, list]) => list.map((x) => ({ jid, role: x.role, content: x.content })));
-  try {
-    const r = await fetch(URL + '/rest/v1/wa_memory?select=jid,role,content,created_at&order=created_at.desc&limit=' + lim, { headers: headers() });
-    if (!r.ok) return [];
-    return await r.json();
-  } catch (e) { return []; }
-}
-
 export async function clearAuth() {
   try {
     for (const name of fs.readdirSync(AUTH_DIR)) {
