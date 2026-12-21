@@ -2,7 +2,7 @@ name: keepalive
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: '0 */4 * * *'
   workflow_dispatch:
 
 jobs:
@@ -10,12 +10,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
-      - name: Ping both Kybra URLs every 9 minutes for about 6 hours
+      - name: Keep both Kybra URLs awake continuously
         run: |
-          for i in $(seq 1 38); do
+          i=0
+          while true; do
+            i=$((i+1))
             for url in https://kybra-baileys.onrender.com/health https://tct-0-0-0-8oi6.onrender.com/health; do
               code=$(curl -s -o /dev/null -w '%{http_code}' -m 60 "$url" || true)
               echo "$(date -u) ping $i $url -> $code"
             done
-            sleep 540
+            sleep 420
           done
