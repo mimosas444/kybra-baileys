@@ -227,29 +227,60 @@ export async function sendCarousel(sock, jid, opts) {
 async function ytSearch(query, limit) {
   const html = await getText('https://www.youtube.com/results?search_query=' + encodeURIComponent(query) + '&hl=fr&gl=HT', 16000);
   if (!html) return [];
-  const parts = html.split('"videoRenderer":{').slice(1);
+  const max = limit || 6;
+  const maxScan = max * 3;
   const out = [];
   const seen = new Set();
-  for (const p of parts) {
-    if (out.length >= (limit || 6)) break;
+  const push = function (o) {
+    if (!o || !o.vid || seen.has(o.vid) || out.length >= maxScan) return;
+    seen.add(o.vid);
+    out.push({
+      title: String(o.title || 'Vidéo YouTube').slice(0, 110),
+      text: String(o.text || 'Vidéo YouTube').slice(0, 150),
+      url: o.url,
+      image: 'https://i.ytimg.com/vi/' + o.vid + '/hqdefault.jpg',
+      buttonText: 'Regarder',
+      isShort: !!o.isShort,
+    });
+  };
+  // Format classique YouTube
+  for (const p of html.split('"videoRenderer":{').slice(1)) {
+    if (out.length >= maxScan) break;
     const chunk = p.slice(0, 14000);
     const vid = (chunk.match(/"videoId":"([\w-]{11})"/) || [])[1];
     if (!vid || seen.has(vid)) continue;
-    seen.add(vid);
     const title = decodeEntities(jstr((chunk.match(/"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/) || [])[1] || '')).trim();
     if (!title) continue;
     const owner = decodeEntities(jstr((chunk.match(/"ownerText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/) || [])[1] || '')).trim();
     const dur = (chunk.match(/"lengthText":\{[^}]*"simpleText":"([^"]+)"/) || [])[1] || '';
     const views = (chunk.match(/"viewCountText":\{"simpleText":"([^"]+)"/) || [])[1] || '';
-    out.push({
-      title,
-      text: [owner, dur, views].filter(Boolean).join(' · ').slice(0, 150) || 'Vidéo YouTube',
-      url: 'https://www.youtube.com/watch?v=' + vid,
-      image: 'https://i.ytimg.com/vi/' + vid + '/hqdefault.jpg',
-      buttonText: 'Regarder',
-    });
+    push({ vid: vid, title: title, text: [owner, dur, views].filter(Boolean).join(' · '), url: 'https://www.youtube.com/watch?v=' + vid });
   }
-  return out;
+  // Format Shorts / shortsLockupViewModel
+  for (const p of html.split('"shortsLockupViewModel":{').slice(1)) {
+    if (out.length >= maxScan) break;
+    const chunk = p.slice(0, 5200);
+    const vid = (chunk.match(/"reelWatchEndpoint":\{"videoId":"([\w-]{11})"/) || [])[1] || (chunk.match(/"entityId":"shorts-shelf-item-([\w-]{11})"/) || [])[1];
+    if (!vid || seen.has(vid)) continue;
+    const acc = decodeEntities(jstr((chunk.match(/"accessibilityText":"((?:[^"\\]|\\.)*)"/) || [])[1] || ''));
+    let title = acc.replace(/,\s*\d[\d\s.,]*(?:mille|million|millions|k|m)?(?:\s+de)?\s*(?:vues?|views?)[\s\S]*$/i, '').replace(/\s*-\s*lire le Short\s*$/i, '').trim();
+    if (!title) title = 'Short YouTube';
+    const meta = (acc.match(/(\d[\d\s.,]*(?:mille|million|millions|k|m)?(?:\s+de)?\s*(?:vues?|views?))/i) || [])[1] || '';
+    push({ vid: vid, title: title, text: ['YouTube Shorts', meta].filter(Boolean).join(' · '), url: 'https://www.youtube.com/shorts/' + vid, isShort: true });
+  }
+  const tokens = norm(query).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(function (t) { return t.length >= 3 && !/^(?:youtube|video|videos|shorts|short|film|films|movie|movies|chaine|channel|clip|clips|avec|pour|les|des|une|dans|sur)$/.test(t); });
+  if (tokens.length) {
+    const scored = out.map(function (o, i) {
+      const hay = norm(o.title + ' ' + o.text);
+      let sc = 0;
+      for (const t of tokens) { if (hay.includes(t)) sc += 2; else if (t.length >= 5 && hay.includes(t.slice(0, t.length - 1))) sc += 1; }
+      return { o: o, sc: sc, i: i };
+    });
+    const rel = scored.filter(function (x) { return x.sc > 0; }).sort(function (a, b) { return (b.sc - a.sc) || (a.i - b.i); }).map(function (x) { return x.o; });
+    if (rel.length >= 2) return rel.slice(0, max);
+    if (rel.length === 1 && out.length > 1) return rel.slice(0, max);
+  }
+  return out.slice(0, max);
 }
 
 async function ytFromUrl(url) {
@@ -560,7 +591,7 @@ function extractWebUrl(q) {
 function detectIntent(q, url) {
   const n = norm(q);
   if (/youtube\.com|youtu\.be/i.test(q)) return 'video';
-  if (/\b(video|videos|youtube|clip|clips|film|films|bande annonce|bande-annonce|trailer|reportage|documentaire|interview|podcast|musique|chanson|clip officiel|match|buts|highlights|resume|short|shorts|reaction|unboxing|live|stream|episode|serie)\b/.test(n)) return 'video';
+  if (/\b(video|videos|youtube|clip|clips|film|films|movie|movies|bande annonce|bande-annonce|trailer|reportage|documentaire|documentary|interview|podcast|musique|chanson|clip officiel|match|buts|highlights|resume|short|shorts|reaction|unboxing|live|stream|episode|serie|series|emission|show)\b/.test(n)) return 'video';
   if (/\b(produit|produits|fiche produit|fiches produits|fiches?|boutique|shop|magasin|catalogue|acheter|achat|commander|prix|promo|promotion|solde|soldes|reduction|en vente|dispo|disponible|stock|panier|article en vente)\b/.test(n)) return 'product';
   if (url && /\/(produit|product|products|shop|boutique|item|dp)\b/i.test(url)) return 'product';
   if (/\b(article|articles|actualite|actualites|news|info|infos|definition|histoire|biographie|explication|explications|guide|dossier|blog|wikipedia|qui est|qu est ce que|c est quoi|pourquoi|comment)\b/.test(n)) return 'article';
@@ -568,13 +599,21 @@ function detectIntent(q, url) {
 }
 
 function stripWrappers(q) {
-  return String(q || '').replace(/^(?:carousel|carrousel|cartes|carte|cards?)\s+/i, '').replace(/^(?:cherche|trouve|montre(?:-|\s)moi|envoie(?:-|\s)moi|je veux voir|donne(?:-|\s)moi|s'il te plait|stp)\s+/i, '').trim();
+  let t = String(q || '').replace(/^(?:carousel|carrousel|cartes|carte|cards?)\s+/i, '').replace(/^(?:cherche|trouve|montre(?:-|\s)moi|envoie(?:-|\s)moi|je veux voir|donne(?:-|\s)moi|s'il te plait|stp)\s+/i, '').trim();
+  if (/^(?:d'|de\s+|des\s+)?(?:images?|photos?)\s+(?:de\s+|du\s+|des\s+|d'|sur\s+)?\S/i.test(t)) t = t.replace(/^(?:d'|de\s+|des\s+)?(?:images?|photos?)\s+(?:de\s+|du\s+|des\s+|d'|sur\s+)?/i, '').trim();
+  return t;
 }
 
 function topicForVideo(q) {
-  return stripWrappers(q)
-    .replace(/^(?:des\s+|les\s+|un\s+|une\s+|de\s+|du\s+|de la\s+|d'|la\s+|le\s+)?(?:videos?|clips?|films?|documentaires?|interviews?|reportages?|musiques?|chansons?|bandes?[- ]annonces?|trailers?|shorts?)\s+(?:de\s+|du\s+|des\s+|d'|sur\s+|avec\s+)?/i, '')
-    .replace(/^(?:des|les|un|une|de|du|sur)\s+/i, '').trim();
+  let t = stripWrappers(q).replace(/\s+/g, ' ').trim();
+  const lead = /^(?:(?:les|des|un|une|le|la|de|du|d'|sur|avec)\s+)*(?:videos?(?:\s+(?:courtes?|longues?|recentes?|meilleures?))?|clips?|films?|movies?|documentaires?|documentary|interviews?|reportages?|musiques?|chansons?|bandes?[- ]annonces?|trailers?|shorts?|series?|emissions?|episodes?)\s*(?:(?:de|du|des|d'|sur|avec|de la|pour)\s+)?/i;
+  const clean = function (re) { for (let i = 0; i < 5; i++) { const nt = t.replace(re, '').trim(); if (nt === t) break; t = nt; } };
+  clean(lead);
+  clean(/^(?:(?:les|des|un|une|le|la|de|du|d')\s+)?(?:youtube|you tube|chaine|channel|youtubeur|youtubeuse|officiel|officielle)\s*(?:(?:de|du|des|d'|sur|avec|de la)\s+)?/i);
+  clean(/^(?:(?:les|des|un|une|le|la|de|du|d'|sur)\s+)+/i);
+  t = t.replace(/\b(?:youtube|you tube|videos?|chaines?|channels?)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+  if (/^(?:movies?|film)$/i.test(t)) t = 'films';
+  return t || stripWrappers(q);
 }
 
 function topicForProduct(q) {
@@ -612,7 +651,7 @@ async function videoCards(q) {
   if (!yt.length) return [];
   let cards = yt.map(function (c) { return Object.assign({}, c, { kind: 'video', source: 'youtube', buttonText: 'Regarder', site: 'YouTube' }); });
   if (/\b(court|courte|courtes|short|shorts)\b/.test(n)) {
-    const f = cards.filter(function (c) { const d = parseDurSec(c.text); return d > 0 && d <= 300; });
+    const f = cards.filter(function (c) { const d = parseDurSec(c.text); return c.isShort || (d > 0 && d <= 300); });
     if (f.length >= 2) cards = f;
   }
   if (/\b(long|longue|longues)\b/.test(n)) {
