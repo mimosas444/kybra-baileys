@@ -102,14 +102,21 @@ export async function sendButtons(sock, jid, opts) {
     return { name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: String(b.text || 'OK').slice(0, 20), id: String(b.id || ('b' + Math.random().toString(36).slice(2, 7))) }) };
   });
   try {
+    let targetJid = String(jid);
+    if (targetJid.endsWith('@lid')) {
+      try {
+        const pn = sock && sock.signalRepository && sock.signalRepository.lidMapping && sock.signalRepository.lidMapping.getPNForLID ? await sock.signalRepository.lidMapping.getPNForLID(targetJid) : null;
+        if (pn) targetJid = String(pn);
+      } catch (e) {}
+    }
     const interactiveMessage = {
       body: { text: String(o.body || '').slice(0, 1000) },
       footer: { text: String(o.footer || 'Kybra').slice(0, 60) },
       nativeFlowMessage: { buttons: native, messageVersion: 1 },
     };
     if (o.title) interactiveMessage.header = { title: String(o.title).slice(0, 60), hasMediaAttachment: false };
-    const full = generateWAMessageFromContent(jid, { interactiveMessage }, { userJid: sock && sock.user ? sock.user.id : undefined, quoted: o.quoted || undefined });
-    await sock.relayMessage(jid, full.message, { messageId: full.key.id, additionalNodes: [hostedButtonBizNode()] });
+    const full = generateWAMessageFromContent(targetJid, { interactiveMessage }, { userJid: sock && sock.user ? sock.user.id : undefined, quoted: o.quoted || undefined });
+    await sock.relayMessage(targetJid, full.message, { messageId: full.key.id, additionalNodes: [hostedButtonBizNode()] });
     try { sock.ev && sock.ev.emit && sock.ev.emit('messages.update', [{ key: full.key, update: { message: full.message } }]); } catch (e) {}
     richStats.buttons++;
     return true;
