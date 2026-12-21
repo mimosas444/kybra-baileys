@@ -1,5 +1,5 @@
 // Boutons cliquables, carrousel de cartes et collecte d images depuis le web.
-export const richStats = { buttons: 0, buttonFails: 0, carousels: 0, carouselFails: 0, singleCards: 0, rawCarousels: 0, rawFails: 0, lastQuery: null, lastMode: null, lastCards: 0, history: [] };
+export const richStats = { buttons: 0, buttonFails: 0, carousels: 0, carouselFails: 0, singleCards: 0, rawCarousels: 0, rawFails: 0, lastKind: null, lastQuery: null, lastMode: null, lastCards: 0, history: [] };
 
 function note(m) {
   richStats.history.push(new Date().toISOString() + ' ' + String(m).slice(0, 160));
@@ -347,23 +347,301 @@ async function wikiCards(query, limit) {
   return [];
 }
 
-// ---------- DuckDuckGo (resultats + og:image) ----------
-async function ddgResults(query, limit) {
-  const html = await getText('https://lite.duckduckgo.com/lite/?q=' + encodeURIComponent(query), 12000);
+// ---------- Bing (resultats web, remplace DuckDuckGo trop souvent bloque) ----------
+function decodeBingUrl(u) {
+  try {
+    if (/bing\.com\/ck\/a/i.test(u)) {
+      const v = new URL(u).searchParams.get('u');
+      if (v && v.startsWith('a1')) {
+        const b = v.slice(2).replace(/-/g, '+').replace(/_/g, '/');
+        return Buffer.from(b + '==='.slice((b.length + 3) % 4), 'base64').toString('utf8');
+      }
+    }
+  } catch (e) {}
+  return u;
+}
+
+async function bingResults(query, limit) {
+  const html = await getText('https://www.bing.com/search?q=' + encodeURIComponent(query) + '&setlang=fr&cc=HT', 14000, { 'Accept': 'text/html,application/xhtml+xml' });
   if (!html) return [];
   const out = [];
   const seen = new Set();
-  const re = /<a[^>]+href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  const re = /<li[^>]+class="[^"]*\bb_algo\b[^"]*"[^>]*>([\s\S]*?)<\/li>/gi;
   let m;
-  while ((m = re.exec(html)) && out.length < (limit || 5)) {
-    const u = decodeEntities(m[1]);
-    if (/duckduckgo\.com/i.test(u) || seen.has(u)) continue;
-    const t = stripTags(m[2]);
-    if (!t || t.length < 4) continue;
+  while ((m = re.exec(html)) && out.length < (limit || 6)) {
+    const block = m[1];
+    const a = block.match(/<h2[^>]*>[\s\S]*?<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+    if (!a) continue;
+    const u = decodeBingUrl(decodeEntities(a[1]));
+    const t = stripTags(a[2]);
+    if (!u || !/^https?:\/\//i.test(u) || !t || seen.has(u)) continue;
+    if (/bing\.com|microsoft\.com|go\.microsoft\.com/i.test(u)) continue;
     seen.add(u);
-    out.push({ url: u, title: t.slice(0, 100) });
+    const p = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+    out.push({ url: u, title: t.slice(0, 110), text: p ? stripTags(p[1]).slice(0, 180) : '' });
   }
   return out;
+}
+
+// ---------- fiches produits : JSON-LD, meta, WYK ----------
+function moneyTxt(v, cur) {
+  const n = Number(v);
+  if (!isFinite(n) || n <= 0) return '';
+  const s = Math.round(n).toLocaleString('fr-FR');
+  return s + ' ' + (cur || 'HTG');
+}
+
+function firstImage(v) {
+  if (!v) return '';
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v)) { for (const x of v) { const y = firstImage(x); if (y) return y; } return ''; }
+  if (typeof v === 'object') return v.url || v.contentUrl || v['@id'] || '';
+  return '';
+}
+
+function productFromLd(n, base) {
+  if (!n || typeof n !== 'object') return null;
+  const name = String(n.name || n.headline || '').trim();
+  const img = firstImage(n.image);
+  if (!name || !img) return null;
+  let offers = n.offers || {};
+  if (Array.isArray(offers)) offers = offers[0] || {};
+  const spec = offers.priceSpecification || {};
+  const price = offers.price || offers.lowPrice || spec.price || n.price || '';
+  const cur = offers.priceCurrency || spec.priceCurrency || 'HTG';
+  const url = n.url || offers.url || base;
+  const desc = String(n.description || '').replace(/\s+/g, ' ').trim();
+  const pTxt = moneyTxt(price, cur);
+  const text = [desc, pTxt ? ('Prix : ' + pTxt) : ''].filter(Boolean).join(' • ').slice(0, 160) || 'Produit';
+  return { title: name.slice(0, 100), text, url, image: absoluteUrl(img, base), buttonText: pTxt ? 'Acheter' : 'Voir le produit', kind: 'product', site: (() => { try { return new URL(base).hostname.replace(/^www\./, ''); } catch (e) { return ''; } })() };
+}
+
+function jsonLdProducts(html, base) {
+  const out = [];
+  const blocks = [...String(html || '').matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
+  const walk = function (node, depth) {
+    if (!node || depth > 6) return;
+    if (Array.isArray(node)) { for (const x of node) walk(x, depth + 1); return; }
+    if (typeof node !== 'object') return;
+    const typ = node['@type'];
+    const types = Array.isArray(typ) ? typ : [typ];
+    if (types.some(function (t) { return /Product|ProductGroup|IndividualProduct/i.test(String(t || '')); })) {
+      const c = productFromLd(node, base);
+      if (c) out.push(c);
+    }
+    for (const k of ['@graph', 'itemListElement', 'item', 'mainEntity', 'hasVariant']) if (node[k]) walk(node[k], depth + 1);
+  };
+  for (const b of blocks) {
+    try { walk(JSON.parse(b[1]), 0); } catch (e) {}
+  }
+  return out;
+}
+
+function priceFromMeta(html) {
+  const raw = metaContent(html, ['product:price:amount', 'og:price:amount', 'twitter:data1', 'price']);
+  if (raw) return { price: raw, cur: metaContent(html, ['product:price:currency', 'og:price:currency']) || 'HTG' };
+  const m = String(html || '').match(/["']price["']\s*:\s*["']?(\d+(?:[.,]\d+)?)/i);
+  return m ? { price: m[1].replace(',', '.'), cur: 'HTG' } : null;
+}
+
+function productFromPageHtml(html, url) {
+  if (!html) return null;
+  const lds = jsonLdProducts(html, url);
+  if (lds.length) return lds[0];
+  const ogType = metaContent(html, ['og:type']);
+  const title = metaContent(html, ['og:title', 'twitter:title']) || stripTags((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '');
+  const img = metaContent(html, ['og:image', 'og:image:secure_url', 'twitter:image']);
+  const desc = metaContent(html, ['og:description', 'twitter:description', 'description']);
+  const pr = priceFromMeta(html);
+  if (!title || !img) return null;
+  if (!/product/i.test(ogType) && !pr && !/\/(produit|product|products|item|dp|p)\//i.test(url)) return null;
+  const pTxt = pr ? moneyTxt(pr.price, pr.cur) : '';
+  return { title: title.slice(0, 100), text: [desc.slice(0, 130), pTxt ? ('Prix : ' + pTxt) : ''].filter(Boolean).join(' • ') || 'Produit', url, image: absoluteUrl(img, url), buttonText: pr ? 'Acheter' : 'Voir le produit', kind: 'product' };
+}
+
+async function pageProductCards(url) {
+  const html = await getText(url, 12000);
+  if (!html) return [];
+  const lds = jsonLdProducts(html, url);
+  if (lds.length) return lds.slice(0, 6);
+  const one = productFromPageHtml(html, url);
+  return one ? [one] : [];
+}
+
+function productLinksFromHtml(html, base) {
+  const out = [];
+  const seen = new Set();
+  const re = /<a[^>]+href=["']([^"']+)["'][^>]*>/gi;
+  let m;
+  while ((m = re.exec(String(html || ''))) && out.length < 16) {
+    const abs = absoluteUrl(decodeEntities(m[1]), base);
+    if (!abs || seen.has(abs)) continue;
+    if (!/\/(produit|produits|product|products|boutique|shop|item|dp|p|collections?)\//i.test(abs)) continue;
+    if (/(panier|cart|checkout|commande|category|categorie|collections?\/all$|login|compte)/i.test(abs)) continue;
+    seen.add(abs);
+    out.push(abs);
+  }
+  return out;
+}
+
+async function siteProductCards(url, q) {
+  const html = await getText(url, 14000);
+  if (!html) return [];
+  let cards = jsonLdProducts(html, url).slice(0, 6);
+  const links = productLinksFromHtml(html, url);
+  if (cards.length < 2 && links.length) {
+    const pages = await Promise.all(links.slice(0, 8).map(async function (u) {
+      const h = await getText(u, 11000);
+      const p = jsonLdProducts(h, u);
+      if (p.length) return p[0];
+      return productFromPageHtml(h, u);
+    }));
+    for (const p of pages) if (p) cards.push(p);
+  }
+  if (!cards.length) {
+    const pc = await pageCards(url);
+    cards = pc.map(function (c) { return Object.assign({}, c, { kind: 'product', buttonText: 'Voir le produit' }); });
+  }
+  const seen = new Set();
+  return cards.filter(function (c) { if (!c.url || seen.has(c.url)) return false; seen.add(c.url); return true; }).slice(0, 6);
+}
+
+// Catalogue officiel WYK via API publique Supabase (lue sur wykht.com).
+async function wykProductCards(q) {
+  const html = await getText('https://wykht.com/', 12000);
+  if (!html) return [];
+  const mu = html.match(/SUPA_URL\s*=\s*'([^']+)'/);
+  const mk = html.match(/SUPA_KEY\s*=\s*'([^']+)'/);
+  if (!mu || !mk) { note('wyk config introuvable'); return []; }
+  try {
+    const r = await fetch(mu[1] + '/rest/v1/products?select=id,name,price,old_price,description,product_images(url,position),categories(name)&active=eq.true&order=created_at.desc&limit=300', { headers: { apikey: mk[1], Authorization: 'Bearer ' + mk[1], Accept: 'application/json' }, signal: AbortSignal.timeout(16000) });
+    if (!r.ok) { note('wyk api http ' + r.status); return []; }
+    const arr = await r.json();
+    const stop = new Set(['produit','produits','fiche','fiches','boutique','shop','site','sur','de','du','des','d','la','le','les','un','une','pour','avec','cherche','trouve','montre','moi','envoie','carousel','carrousel','wyk','wykht','ht','haiti','en','vente','acheter','achat','catalogue','selection','meilleur','meilleurs','pas','cher','cherche']);
+    const tokens = norm(q).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(function (t) { return t.length >= 2 && !stop.has(t); });
+    const all = arr.map(function (p) {
+      const imgs = (p.product_images || []).slice().sort(function (x, y) { return (x.position || 0) - (y.position || 0); }).map(function (x) { return x.url; }).filter(Boolean);
+      if (!imgs.length) return null;
+      const nm = String(p.name || 'Produit WYK').trim();
+      const desc = String(p.description || '').replace(/\s+/g, ' ').trim();
+      const price = Number(p.price || 0);
+      const old = Number(p.old_price || 0);
+      let pTxt = '';
+      if (price > 0) pTxt = moneyTxt(price, 'HTG') + (old > price ? ' au lieu de ' + moneyTxt(old, 'HTG') : '');
+      const cat = p.categories && p.categories.name ? String(p.categories.name) : '';
+      const text = [desc, pTxt].filter(Boolean).join(' • ').slice(0, 160) || cat || 'Produit WYK';
+      return { title: nm.slice(0, 100), text, url: 'https://wykht.com/produit/' + p.id, image: imgs[0], buttonText: 'Acheter', kind: 'product', site: 'WYK', _hay: norm(nm + ' ' + desc + ' ' + cat).toLowerCase() };
+    }).filter(Boolean);
+    if (!all.length) return [];
+    if (!tokens.length) return all.slice(0, 6);
+    const scored = all.map(function (c) { let sc = 0; for (const t of tokens) { if (c._hay.includes(t)) sc += 2; else if (t.length >= 4 && c._hay.includes(t.slice(0, t.length - 1))) sc += 1; } return { c: c, sc: sc }; }).filter(function (x) { return x.sc > 0; }).sort(function (a, b) { return b.sc - a.sc; });
+    return scored.slice(0, 6).map(function (x) { return x.c; });
+  } catch (e) { note('wyk api err ' + e.message); return []; }
+}
+
+// ---------- classification d intention ----------
+function detectSite(q) {
+  const n = norm(q);
+  if (/\bwyk(ht)?\b/.test(n) || /wykht\.com/i.test(q)) return { key: 'wyk', name: 'WYK', url: 'https://wykht.com', shop: true };
+  return null;
+}
+
+function extractWebUrl(q) {
+  const explicit = q.match(/https?:\/\/[^\s<>"']+/i);
+  if (explicit) return explicit[0];
+  const dom = q.match(/\b(?:site\s*:\s*)?((?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|ht|net|org|io|fr|shop|store|info|co|app|dev|me|tv|ca|uk|de|es|it|br|ml|xyz|online|site|pro|biz))(\/[^\s<>"']*)?\b/i);
+  return dom ? ('https://' + dom[1] + (dom[2] || '')) : '';
+}
+
+function detectIntent(q, url) {
+  const n = norm(q);
+  if (/youtube\.com|youtu\.be/i.test(q)) return 'video';
+  if (/\b(video|videos|youtube|clip|clips|film|films|bande annonce|bande-annonce|trailer|reportage|documentaire|interview|podcast|musique|chanson|clip officiel|match|buts|highlights|resume|short|shorts|reaction|unboxing|live|stream|episode|serie)\b/.test(n)) return 'video';
+  if (/\b(produit|produits|fiche produit|fiches produits|fiches?|boutique|shop|magasin|catalogue|acheter|achat|commander|prix|promo|promotion|solde|soldes|reduction|en vente|dispo|disponible|stock|panier|article en vente)\b/.test(n)) return 'product';
+  if (url && /\/(produit|product|products|shop|boutique|item|dp)\b/i.test(url)) return 'product';
+  if (/\b(article|articles|actualite|actualites|news|info|infos|definition|histoire|biographie|explication|explications|guide|dossier|blog|wikipedia|qui est|qu est ce que|c est quoi|pourquoi|comment)\b/.test(n)) return 'article';
+  return 'article';
+}
+
+function stripWrappers(q) {
+  return String(q || '').replace(/^(?:carousel|carrousel|cartes|carte|cards?)\s+/i, '').replace(/^(?:cherche|trouve|montre(?:-|\s)moi|envoie(?:-|\s)moi|je veux voir|donne(?:-|\s)moi|s'il te plait|stp)\s+/i, '').trim();
+}
+
+function topicForVideo(q) {
+  return stripWrappers(q)
+    .replace(/^(?:des\s+|les\s+|un\s+|une\s+|de\s+|du\s+|de la\s+|d'|la\s+|le\s+)?(?:videos?|clips?|films?|documentaires?|interviews?|reportages?|musiques?|chansons?|bandes?[- ]annonces?|trailers?|shorts?)\s+(?:de\s+|du\s+|des\s+|d'|sur\s+|avec\s+)?/i, '')
+    .replace(/^(?:des|les|un|une|de|du|sur)\s+/i, '').trim();
+}
+
+function topicForProduct(q) {
+  let t = stripWrappers(q).replace(/https?:\/\/[^\s<>"']+/gi, ' ').replace(/\b(?:sur|chez|de|du|depuis)\s+(?:wyk(?:ht)?|wykht\.com)\b/gi, ' ');
+  t = t.replace(/\b(?:wykht\.com|wykht|wyk(?:\s+ht)?|wyk\s+haiti)\b/gi, ' ');
+  t = t.replace(/^(?:les\s+|des\s+|un\s+|une\s+|le\s+|la\s+)?(?:fiches?\s+produits?|produits?|catalogue|boutique|articles?|achats?)\s*(?:de\s+|du\s+|des\s+|sur\s+|chez\s+)?/i, '').trim();
+  return t.replace(/\s+/g, ' ');
+}
+
+function topicForArticle(q) {
+  let t = stripWrappers(q);
+  t = t.replace(/^(?:les\s+|des\s+|un\s+|une\s+|le\s+|la\s+)?(?:articles?|actualites?|infos?|dossiers?|guides?|news)\s*(?:sur|de|du|des|a propos de|à propos de)?\s*/i, '').trim();
+  return t;
+}
+
+function parseDurSec(text) {
+  const m = String(text || '').match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return 0;
+  return m[3] ? (+m[1] * 3600 + +m[2] * 60 + +m[3]) : (+m[1] * 60 + +m[2]);
+}
+
+function uniqCards(cards) {
+  const seen = new Set();
+  const out = [];
+  for (const c of cards) { if (!c || !c.url || seen.has(c.url)) continue; seen.add(c.url); out.push(c); }
+  return out;
+}
+
+async function videoCards(q) {
+  const n = norm(q);
+  let topic = topicForVideo(q) || q;
+  const wantsShort = /\b(short|shorts)\b/.test(n) && !/#shorts/i.test(topic);
+  if (wantsShort) topic = topic + ' #shorts';
+  let yt = await ytSearch(topic, 10);
+  if (!yt.length) return [];
+  let cards = yt.map(function (c) { return Object.assign({}, c, { kind: 'video', source: 'youtube', buttonText: 'Regarder', site: 'YouTube' }); });
+  if (/\b(court|courte|courtes|short|shorts)\b/.test(n)) {
+    const f = cards.filter(function (c) { const d = parseDurSec(c.text); return d > 0 && d <= 300; });
+    if (f.length >= 2) cards = f;
+  }
+  if (/\b(long|longue|longues)\b/.test(n)) {
+    const f = cards.filter(function (c) { const d = parseDurSec(c.text); return d >= 900; });
+    if (f.length >= 2) cards = f;
+  }
+  return cards.slice(0, 6);
+}
+
+async function articleFromSearch(query) {
+  const n = norm(query);
+  let cards = [];
+  const isNews = /\b(actualite|actualites|news|info|infos|journal|aujourd hui|ce jour)\b/.test(n);
+  if (!isNews) {
+    const wiki = await wikiCards(topicForArticle(query) || query, 4);
+    cards = wiki.map(function (c) { return Object.assign({}, c, { kind: 'article', buttonText: 'Lire l article' }); });
+  }
+  if (cards.length < 4) {
+    const b = await bingResults(topicForArticle(query) || query, 6);
+    const fetched = await Promise.all(b.map(async function (r) {
+      const img = await ogImageOnly(r.url);
+      if (!img) return null;
+      let host = '';
+      try { host = new URL(r.url).hostname.replace(/^www\./, ''); } catch (e) {}
+      return { title: r.title, text: r.text || host || 'Article web', url: r.url, image: img, buttonText: 'Lire l article', kind: 'article', site: host };
+    }));
+    for (const c of fetched) {
+      if (!c || cards.some(function (x) { return x.url === c.url; })) continue;
+      cards.push(c);
+      if (cards.length >= 6) break;
+    }
+  }
+  return uniqCards(cards).slice(0, 6);
 }
 
 // ---------- collecte selon la demande ----------
@@ -371,46 +649,49 @@ export async function collectCards(rawQuery) {
   let q = String(rawQuery || '').trim();
   if (!q) return [];
   q = q.replace(/^\[\[carousel:/i, '').replace(/\]\]$/, '').trim();
-  const urls = q.match(/https?:\/\/[^\s<>"']+/g) || [];
-  if (urls.length) {
-    const u = urls[0];
-    if (/youtube\.com|youtu\.be/i.test(u)) {
-      let cards = await ytFromUrl(u);
-      if (cards.length < 4) {
-        const more = await ytSearch((cards[0] && cards[0].title) || q.replace(u, '').trim() || 'vidéo', 5);
-        for (const c of more) if (c.url !== u && !cards.some(function (x) { return x.url === c.url; })) cards.push(c);
-      }
-      return cards.slice(0, 6);
+  const site = detectSite(q);
+  const url = extractWebUrl(q);
+  const intent = detectIntent(q, url);
+  richStats.lastKind = intent;
+
+  if (url) {
+    if (/youtube\.com|youtu\.be|youtube\.com\/shorts/i.test(url)) {
+      let cards = (await ytFromUrl(url)).map(function (c) { return Object.assign({}, c, { kind: 'video', source: 'youtube', site: 'YouTube', buttonText: 'Regarder' }); });
+      if (cards.length) return cards;
+      return await videoCards(q.replace(url, ' '));
     }
-    const pc = await pageCards(u);
-    if (pc.length) return pc;
+    if (intent === 'product' || site && site.shop && /\/(produit|product|products|shop|boutique|item|dp)\b/i.test(url)) {
+      const pc = await siteProductCards(url, q);
+      if (pc.length) return pc;
+    }
+    const pc = await pageCards(url);
+    if (pc.length) return pc.map(function (c) { return Object.assign({}, c, { kind: intent === 'article' ? 'article' : 'page', buttonText: intent === 'article' ? 'Lire l article' : 'Ouvrir' }); });
   }
-  const wantsVideo = /(youtube|vid[eé]o|vid[eé]os|clip|clips|film|films|musique|chanson|regarder|regarde|reportage|bande[- ]annonce|trailer)/i.test(q);
-  if (wantsVideo) {
-    const yt = await ytSearch(q.replace(/^(cherche|trouve|montre[- ]moi|envoie[- ]moi|je veux voir|des|les|du|de la)\s+/i, '').trim(), 6);
-    if (yt.length) return yt;
-  }
-  let cards = await wikiCards(q, 4);
-  if (cards.length < 3) {
-    const dd = await ddgResults(q, 5);
-    for (const r of dd.slice(0, 4)) {
-      if (cards.some(function (c) { return c.url === r.url; })) continue;
+
+  if (intent === 'video') return await videoCards(q);
+
+  if (intent === 'product') {
+    if (site && site.key === 'wyk') {
+      const w = await wykProductCards(topicForProduct(q) || q);
+      if (w.length) return w;
+    }
+    if (site && site.url) {
+      const sc = await siteProductCards(site.url, q);
+      if (sc.length) return sc;
+    }
+    const clean = topicForProduct(q) || stripWrappers(q);
+    const b = await bingResults(clean + ' acheter produit', 6);
+    const found = await Promise.all(b.slice(0, 5).map(async function (r) {
+      const p = await pageProductCards(r.url);
+      if (p.length) return p[0];
       const img = await ogImageOnly(r.url);
-      if (!img) continue;
-      let host = '';
-      try { host = new URL(r.url).hostname.replace(/^www\./, ''); } catch (e) {}
-      cards.push({ title: r.title, text: host || 'Site web', url: r.url, image: img, buttonText: 'Ouvrir' });
-      if (cards.length >= 5) break;
-    }
+      if (!img) return null;
+      return { title: r.title, text: r.text || 'Produit', url: r.url, image: img, buttonText: 'Voir le produit', kind: 'product' };
+    }));
+    return uniqCards(found.filter(Boolean)).slice(0, 6);
   }
-  if (cards.length < 2) {
-    const yt = await ytSearch(q, 4);
-    for (const c of yt) if (!cards.some(function (x) { return x.url === c.url; })) cards.push(c);
-  }
-  const uniq = [];
-  const seen = new Set();
-  for (const c of cards) { if (!c.url || seen.has(c.url)) continue; seen.add(c.url); uniq.push(c); }
-  return uniq.slice(0, 6);
+
+  return await articleFromSearch(q);
 }
 
 // ---------- envoi complet a partir d une requete ----------
@@ -426,9 +707,13 @@ export async function sendCarouselForQuery(sock, jid, query, quoted) {
   const ready = withImg.filter(Boolean).slice(0, 6);
   richStats.lastCards = ready.length;
   if (!ready.length) { richStats.lastMode = 'no-image'; return false; }
-  const isVideo = ready.some(function (c) { return /youtube\.com|youtu\.be/i.test(c.url || ''); });
-  const intro = isVideo ? '🎬 *Vidéos trouvées*' : '🖼️ *Voici ce que j\'ai trouvé*';
-  const ok = await sendCarousel(sock, jid, { intro, cards: ready, footer: 'Kybra · ' + ready.length + ' cartes', quoted });
+  const kind = ready[0].kind || richStats.lastKind || 'article';
+  let intro = '🖼️ *Voici ce que j ai trouvé*';
+  let footerBase = 'Kybra';
+  if (kind === 'video') { intro = '🎬 *Vidéos trouvées*'; footerBase = 'Kybra · YouTube'; }
+  else if (kind === 'product') { const st = ready.find(function (c) { return c.site; }); const nm = st ? st.site : ''; intro = nm ? ('🛍️ *Sélection ' + nm + '*') : '🛍️ *Produits trouvés*'; footerBase = 'Kybra · ' + (nm || 'Boutique'); }
+  else if (kind === 'article') { intro = '📰 *Articles trouvés*'; footerBase = 'Kybra · Web'; }
+  const ok = await sendCarousel(sock, jid, { intro, cards: ready, footer: footerBase + ' · ' + ready.length + ' cartes', quoted });
   if (ok) { richStats.lastMode = 'carrousel-natif'; return true; }
   richStats.lastMode = 'echec';
   return false;
