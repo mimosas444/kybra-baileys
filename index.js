@@ -35,6 +35,10 @@ let contactsLoaded = false;
 
 const contactIds = new Set();
 const knownJids = new Set();
+// Numeros PN (@s.whatsapp.net) vus ou ajoutes : seuls ceux-la recoivent les statuts.
+const statusPns = new Set();
+let statusPnsLoaded = false;
+let statusPnsTimer = null;
 const statuses = new Map();
 const groupIntro = [];
 const announced = new Map();
@@ -134,6 +138,37 @@ async function persistAddedContacts() {
   try { await setKV('contacts:added', JSON.stringify(Array.from(contactsAdded).slice(-900))); } catch (e) {}
 }
 
+const isPnJid = (j) => /^\d{6,}@s\.whatsapp\.net$/.test(String(j || ''));
+async function loadStatusPns() {
+  if (statusPnsLoaded) return;
+  statusPnsLoaded = true;
+  try {
+    const arr = JSON.parse((await getKV('contacts:pns')) || '[]');
+    if (Array.isArray(arr)) for (const x of arr) if (isPnJid(x)) statusPns.add(x);
+  } catch (e) {}
+}
+async function persistStatusPns() {
+  statusPnsTimer = null;
+  try { await setKV('contacts:pns', JSON.stringify(Array.from(statusPns).slice(-2000))); } catch (e) {}
+}
+// Garde le numero PN derriere chaque interlocuteur (y compris quand WhatsApp presente un @lid).
+function rememberStatusPn(...cands) {
+  let changed = false;
+  for (const raw of cands.flat()) {
+    const s = String(raw || '').trim();
+    if (!s || /@g\.us|@newsletter|@broadcast|@lid/i.test(s)) continue;
+    const base = s.split('@')[0].split(':')[0];
+    if (!/^\d{6,}$/.test(base)) continue;
+    const j = base + '@s.whatsapp.net';
+    if (!statusPns.has(j)) { statusPns.add(j); changed = true; }
+  }
+  if (changed) {
+    if (statusPnsTimer) clearTimeout(statusPnsTimer);
+    statusPnsTimer = setTimeout(() => { persistStatusPns(); }, 2000);
+  }
+  return changed;
+}
+
 // Ajoute a l adresse de Kybra toute personne qui lui ecrit en prive (pour les statuts et le repertoire).
 async function ensureContact(jidA, jidB, pushName) {
   try {
@@ -148,6 +183,7 @@ async function ensureContact(jidA, jidB, pushName) {
       if (!uid || meIds.has(uid)) continue;
       const full = src.includes('@') ? src : (src + '@s.whatsapp.net');
       if (!targets.includes(full)) targets.push(full);
+      if (full.endsWith('@s.whatsapp.net')) rememberStatusPn(full);
     }
     if (!targets.length) return false;
     const name = String(pushName || '').trim().replace(/\s+/g, ' ').slice(0, 50) || ('Contact Kybra ' + idOf(targets[0]).slice(-4));
@@ -178,6 +214,7 @@ async function start() {
       await sleep(1500);
     }
     await restoreAuth();
+    await loadStatusPns();
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion();
     console.log('wa version', version && version.join('.'));
@@ -239,7 +276,7 @@ async function start() {
         startFeatures(
           () => sock,
           aiReply,
-          () => Array.from(new Set([...contactIds, ...knownJids]))
+          () => Array.from(new Set([...contactIds, ...knownJids, ...statusPns, ...contactsAdded])).filter((j) => String(j).endsWith('@s.whatsapp.net'))
         );
         note('connected ' + VERSION);
         try {
@@ -283,10 +320,18 @@ async function start() {
     });
 
     sock.ev.on('contacts.upsert', (cs) => {
-      for (const c of cs || []) if (c && c.id && c.id.endsWith('@s.whatsapp.net')) contactIds.add(c.id);
+      for (const c of cs || []) {
+        if (!c || !c.id) continue;
+        if (c.id.endsWith('@s.whatsapp.net')) { contactIds.add(c.id); rememberStatusPn(c.id); }
+        else rememberStatusPn(c.phoneNumber);
+      }
     });
     sock.ev.on('contacts.update', (cs) => {
-      for (const c of cs || []) if (c && c.id && c.id.endsWith('@s.whatsapp.net')) contactIds.add(c.id);
+      for (const c of cs || []) {
+        if (!c || !c.id) continue;
+        if (c.id.endsWith('@s.whatsapp.net')) { contactIds.add(c.id); rememberStatusPn(c.id); }
+        else rememberStatusPn(c.phoneNumber, c.notify);
+      }
     });
 
     sock.ev.on('group-participants.update', async (upd) => {
@@ -576,6 +621,7 @@ async function handleMessage(msg, opts) {
 
   if (!isGroup) {
     knownJids.add(jid);
+    rememberStatusPn(jid, msg.key.remoteJidAlt, msg.key.senderPn, msg.key.participantPn, msg.key.remoteJidAuth);
     await ensureContact(msg.key.remoteJidAlt || '', msg.key.senderPn || msg.key.remoteJidAuth || jid, pushName).catch(() => false);
   }
 
@@ -858,6 +904,7 @@ app.get('/diag', (req, res) => {
     aiErrors,
     aiState,
     contacts: contactIds.size,
+    statusTargets: { pns: statusPns.size, known: knownJids.size, contacts: contactIds.size },
     groupIntro: groupIntro.length,
     features: featureStats,
     voices: voiceDiag(),
