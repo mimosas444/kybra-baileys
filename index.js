@@ -820,7 +820,8 @@ app.post('/internal/owner-9c4f2a', async (req, res) => {
         hits.push({ jid, score, n: rows.length, prof, tail: rows.slice(-8).map((r) => String(r.role || '') + ':' + String(r.content || '')).join(' | ').slice(-900) });
       }
       hits.sort((a, b) => b.score - a.score);
-      return res.json({ ok: true, total: all.size, contacts: Array.from(all), hits });
+      const only = String(body.only || '').trim();
+      return res.json({ ok: true, total: all.size, contacts: only ? [] : Array.from(all), hits: only ? hits.filter((h) => h.jid === only) : hits });
     }
     const jid = String(body.jid || '').trim();
     if (!jid || !all.has(jid)) return res.status(404).json({ error: 'contact inconnu' });
