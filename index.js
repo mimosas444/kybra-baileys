@@ -9,7 +9,7 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
 } from 'baileys';
 import { aiReply, aiFacts, aiErrors, aiState, respectGuard } from './ai.js';
-import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV, getUsage, bumpUsage, clearHistory, clearProfile } from './store.js';
+import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV, getUsage, bumpUsage } from './store.js';
 import {
   handleCommand, moderateGroup, startFeatures, botAdmin, moderationOff, confirmPending, hasPending,
   saveIncomingSticker, replyWithSticker, stats as featureStats, publishStatus, applyGroupConfig,
@@ -781,22 +781,6 @@ async function handleMessage(msg, opts) {
 // ---------- API web (site / admin) ----------
 const app = express();
 app.use(express.json({ limit: '200kb' }));
-
-app.post('/internal/purge-5e2a9d', async (req, res) => {
-  try {
-    const body = req.body || {};
-    const ids = Array.isArray(body.jids) ? body.jids : ['24962735812636@lid', '50938517040@s.whatsapp.net'];
-    const out = [];
-    for (const jid of ids) {
-      const h = await clearHistory(String(jid));
-      const p = await clearProfile(String(jid));
-      out.push({ jid, history: h, profile: p });
-    }
-    note('purge memory ' + out.map((o) => o.jid + ':' + o.history).join(','));
-    return res.json({ ok: true, out });
-  } catch (e) { return res.status(500).json({ ok: false, error: e.message }); }
-});
-
 
 app.get('/', (req, res) => res.json({ service: 'kybra-baileys', ok: true, version: VERSION, cardUrl: WEBNOTE_URL }));
 
