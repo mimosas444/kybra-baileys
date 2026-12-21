@@ -85,6 +85,22 @@ export async function pushHistory(jid, role, content) {
   }
 }
 
+export async function clearHistory(jid) {
+  if (!enabled) { mem.delete(jid); return true; }
+  try {
+    const r = await fetch(URL + '/rest/v1/wa_memory?jid=eq.' + encodeURIComponent(jid), { method: 'DELETE', headers: headers() });
+    return r.ok;
+  } catch (e) { console.error('clearHistory failed', e.message); return false; }
+}
+
+export async function clearProfile(jid) {
+  if (!enabled) return true;
+  try {
+    const r = await fetch(URL + '/rest/v1/wa_profiles?jid=eq.' + encodeURIComponent(jid), { method: 'DELETE', headers: headers() });
+    return r.ok;
+  } catch (e) { console.error('clearProfile failed', e.message); return false; }
+}
+
 export async function clearAuth() {
   try {
     for (const name of fs.readdirSync(AUTH_DIR)) {
