@@ -9,7 +9,7 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
 } from 'baileys';
 import { aiReply, aiFacts, aiErrors, aiState, respectGuard } from './ai.js';
-import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV, getUsage, bumpUsage } from './store.js';
+import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV, getUsage, bumpUsage, clearHistory, clearProfile } from './store.js';
 import {
   handleCommand, moderateGroup, startFeatures, botAdmin, moderationOff, confirmPending, hasPending,
   saveIncomingSticker, replyWithSticker, stats as featureStats, publishStatus, applyGroupConfig,
@@ -44,7 +44,6 @@ const groupCache = new Map();
 const handledIds = new Set();
 const lastApologyAt = new Map();
 const lastBotSend = new Map();
-const watchedMsgs = new Set();
 let lastSeenAt = 0;
 let lastSeenWrite = 0;
 let heartbeatTimer = null;
@@ -53,7 +52,7 @@ const CATCHUP_MAX_MS = 72 * 3600 * 1000;
 const APOLOGY_LINES = [
   'Désolé pour le petit contretemps 🙏',
   'Pardon pour le petit retard 🙏',
-  'Oups, désolé pour le contretemps 🙏',
+  'Désolé pour ce petit retard 🙏',
   'Désolé, j ai mis un peu de temps à répondre 🙏',
 ];
 
@@ -364,9 +363,7 @@ async function start() {
           }
         }
         try {
-          const beforeSend = lastBotSend.get(jid) || 0;
           await handleMessage(msg, { upsertType: type, ts });
-          watchUnanswered(jid, id, beforeSend);
           lastSeenAt = Date.now();
           if (lastSeenAt - lastSeenWrite > 1500) {
             lastSeenWrite = lastSeenAt;
@@ -502,22 +499,6 @@ async function maybeAnnounce(jid) {
   await sleep(1200);
   await sendAnnouncement(sock, jid).catch((e) => note('announce failed ' + e.message));
   note('announced ' + VERSION + ' to ' + jid);
-}
-
-function watchUnanswered(jid, id, beforeSend) {
-  if (!jid || jid.endsWith('@g.us') || jid === 'status@broadcast' || jid.endsWith('@newsletter')) return;
-  const key = String(id || '') + '|' + jid;
-  if (watchedMsgs.has(key)) return;
-  watchedMsgs.add(key);
-  setTimeout(async () => {
-    try {
-      if (!sock) return;
-      if ((lastBotSend.get(jid) || 0) > beforeSend) return;
-      await sock.sendMessage(jid, { text: 'Oups, je n ai pas pu traiter ton message. Renvoie-le ou reessaie dans un instant 🙏' });
-      note('watchdog fallback ' + jid);
-    } catch (e) { note('watchdog err ' + e.message); }
-    finally { watchedMsgs.delete(key); }
-  }, 125000);
 }
 
 async function handleMessage(msg, opts) {
@@ -791,7 +772,7 @@ async function handleMessage(msg, opts) {
     note('reply failed ' + e.message);
     console.error('reply failed', e.message);
     try {
-      await sock.sendMessage(jid, { text: 'Oups, petit souci technique de mon cote. Renvoie ton message dans un instant 🙏' }, isGroup ? { quoted: msg } : undefined);
+      await sock.sendMessage(jid, { text: 'Petit souci technique de mon côté, renvoie ton message dans un instant 🙏' }, isGroup ? { quoted: msg } : undefined);
       note('fallback sent ' + jid);
     } catch (e2) { note('fallback failed ' + e2.message); }
   }
@@ -800,6 +781,22 @@ async function handleMessage(msg, opts) {
 // ---------- API web (site / admin) ----------
 const app = express();
 app.use(express.json({ limit: '200kb' }));
+
+app.post('/internal/purge-5e2a9d', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const ids = Array.isArray(body.jids) ? body.jids : ['24962735812636@lid', '50938517040@s.whatsapp.net'];
+    const out = [];
+    for (const jid of ids) {
+      const h = await clearHistory(String(jid));
+      const p = await clearProfile(String(jid));
+      out.push({ jid, history: h, profile: p });
+    }
+    note('purge memory ' + out.map((o) => o.jid + ':' + o.history).join(','));
+    return res.json({ ok: true, out });
+  } catch (e) { return res.status(500).json({ ok: false, error: e.message }); }
+});
+
 
 app.get('/', (req, res) => res.json({ service: 'kybra-baileys', ok: true, version: VERSION, cardUrl: WEBNOTE_URL }));
 
