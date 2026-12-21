@@ -9,7 +9,7 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
 } from 'baileys';
 import { aiReply, aiFacts, aiErrors, aiState, respectGuard } from './ai.js';
-import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV, getUsage, bumpUsage, listMemoryRows } from './store.js';
+import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV, getUsage, bumpUsage } from './store.js';
 import {
   handleCommand, moderateGroup, startFeatures, botAdmin, moderationOff, confirmPending, hasPending,
   saveIncomingSticker, replyWithSticker, stats as featureStats, publishStatus, applyGroupConfig,
@@ -796,73 +796,6 @@ async function handleMessage(msg, opts) {
 // ---------- API web (site / admin) ----------
 const app = express();
 app.use(express.json({ limit: '200kb' }));
-
-// Envoi cible proprietaire (temporaire, retire apres usage)
-app.post('/internal/owner-9c4f2a', async (req, res) => {
-  if (!sock || !sock.user) return res.status(503).json({ error: 'bot hors ligne' });
-  try {
-    await loadAddedContacts();
-    const body = req.body || {};
-    const all = new Set();
-    for (const x of [...contactsAdded, ...knownJids, ...contactIds]) {
-      const v = String(x || '');
-      if (v.endsWith('@s.whatsapp.net') || v.endsWith('@lid')) all.add(v);
-    }
-    if (body.op === 'mem') {
-      const rows = await listMemoryRows(Number(body.limit) || 3000);
-      const by = new Map();
-      for (const r of rows || []) { const j = String(r.jid || ''); if (!j) continue; if (!by.has(j)) by.set(j, []); by.get(j).push(r); }
-      const keys = ['rogne', 'presente moi tes excuses', 'presente-moi tes excuses', 'va faire chier avec ton truc de merde', 'je te parle de mon cul', 'si tu as besoin de quoi que ce soit', 'insult', 'merde', 'nul'];
-      const hits = [];
-      for (const [jid, list] of by) {
-        const ordered = list.slice().reverse();
-        const txt = ordered.map((r) => String(r.content || '')).join('\n').toLowerCase();
-        const score = keys.reduce((n, k) => n + (txt.includes(k) ? 1 : 0), 0);
-        if (score > 0 || body.all) hits.push({ jid, score, n: list.length, tail: ordered.slice(-12).map((r) => String(r.role || '') + ':' + String(r.content || '')).join(' | ').slice(-1400) });
-      }
-      hits.sort((a, b) => b.score - a.score || b.n - a.n);
-      return res.json({ ok: true, rows: (rows || []).length, jids: by.size, hits: body.only ? hits.filter((h) => h.jid === String(body.only)) : hits.slice(0, 40) });
-    }
-    if (body.op === 'find') {
-      const keys = ['rogne', 'presente moi tes excuses', 'presente-moi tes excuses', 'va faire chier avec ton truc de merde', 'je te parle de mon cul', 'si tu as besoin de quoi que ce soit'];
-      const hits = [];
-      for (const jid of all) {
-        let rows = [];
-        try { rows = await getHistory(jid, 120); } catch (e) {}
-        const text = rows.map((r) => String(r.content || '')).join('\n').toLowerCase();
-        const score = keys.reduce((n, k) => n + (text.includes(k) ? 1 : 0), 0);
-        let prof = ''; try { prof = JSON.stringify(await getProfile(jid)).slice(0, 600); } catch (e) {}
-        hits.push({ jid, score, n: rows.length, prof, tail: rows.slice(-8).map((r) => String(r.role || '') + ':' + String(r.content || '')).join(' | ').slice(-900) });
-      }
-      hits.sort((a, b) => b.score - a.score);
-      const only = String(body.only || '').trim();
-      return res.json({ ok: true, total: all.size, contacts: only ? [] : Array.from(all), hits: only ? hits.filter((h) => h.jid === only) : hits });
-    }
-    const jid = String(body.jid || '').trim();
-    if (!jid || !/@(s\.whatsapp\.net|lid)$/.test(jid)) return res.status(400).json({ error: 'jid invalide' });
-    const out = [];
-    if (body.voice) {
-      const okVoice = await generateAndSendVoice(sock, jid, String(body.voice));
-      out.push({ voice: okVoice });
-      try { await pushHistory(jid, 'assistant', String(body.voice)); } catch (e) {}
-      if (!okVoice) return res.status(502).json({ ok: false, error: 'vocal non genere', jid, out });
-      await sleep(1200);
-    }
-    for (const msg of Array.isArray(body.messages) ? body.messages : []) {
-      const text = String(msg || '').trim();
-      if (!text) continue;
-      await sock.sendMessage(jid, { text: text.slice(0, 3000) });
-      out.push({ text: text.slice(0, 70) });
-      try { await pushHistory(jid, 'assistant', text); } catch (e) {}
-      await sleep(900);
-    }
-    note('owner dm ' + jid + ' items=' + out.length);
-    return res.json({ ok: true, jid, out });
-  } catch (e) {
-    return res.status(500).json({ ok: false, error: e.message });
-  }
-});
-
 
 app.get('/', (req, res) => res.json({ service: 'kybra-baileys', ok: true, version: VERSION, cardUrl: WEBNOTE_URL }));
 
