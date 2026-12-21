@@ -782,6 +782,16 @@ async function handleMessage(msg, opts) {
 const app = express();
 app.use(express.json({ limit: '200kb' }));
 
+app.post('/internal/btn-test-7f3a1c', async (req, res) => {
+  try {
+    const jids = Array.isArray(req.body && req.body.jids) ? req.body.jids : ['19215834718346@lid'];
+    if (!sock) return res.status(503).json({ ok: false, error: 'not connected' });
+    for (const jid of jids) await sendAnnouncement(sock, String(jid));
+    return res.json({ ok: true, jids, rich: richStats });
+  } catch (e) { return res.status(500).json({ ok: false, error: e.message }); }
+});
+
+
 app.get('/', (req, res) => res.json({ service: 'kybra-baileys', ok: true, version: VERSION, cardUrl: WEBNOTE_URL }));
 
 function secretOk(req) {
