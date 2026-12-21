@@ -32,7 +32,7 @@ let getTargets = () => [];
 
 export const stats = {
   reminders: 0, moderated: 0, kicked: 0, warned: 0, polls: 0, events: 0,
-  statuses: 0, channel: 0, groups: 0, stickers: 0, commands: 0, statusError: null,
+  statuses: 0, channel: 0, groups: 0, stickers: 0, commands: 0, statusError: null, statusStage: null, statusAt: null,
   purged: 0, delFailed: 0, images: 0, lists: 0, welcomes: 0,
 };
 
@@ -791,6 +791,8 @@ export async function publishStatus(kind) {
   if (!sock || !sock.user) return { ok: false, error: 'bot hors ligne' };
   const targets = (getTargets() || []).slice(0, 500);
   if (!targets.length) return { ok: false, error: 'aucun contact connu' };
+  stats.statusAt = new Date().toISOString();
+  stats.statusStage = 'cibles:' + targets.length;
   const k = kind === 'art' || kind === 'humain' ? kind : Math.random() < 0.5 ? 'art' : 'humain';
 
   if (k === 'art') {
@@ -809,14 +811,17 @@ export async function publishStatus(kind) {
             '',
             '_Un peu de beau dans le fil._',
           ].join('\n');
-          await sock.sendMessage('status@broadcast', { image: { url }, caption }, { statusJidList: targets });
+          stats.statusStage = 'envoi-art';
+          await Promise.race([sock.sendMessage('status@broadcast', { image: { url }, caption }, { statusJidList: targets }), new Promise((_, rej) => setTimeout(() => rej(new Error('delai envoi statut depasse')), 20000))]);
           stats.statuses++;
+          stats.statusStage = 'envoye-art';
           return { ok: true, kind: k };
         }
       }
     } catch (e) {}
   }
 
+  stats.statusStage = 'generation';
   let text = null;
   try {
     text = await generate([], [
@@ -827,8 +832,10 @@ export async function publishStatus(kind) {
   if (!text) {
     text = 'Les humains passent leur vie a verifier que les autres vont bien, en oubliant de repondre a leur propre message.';
   }
-  await sock.sendMessage('status@broadcast', { text: String(text).slice(0, 700) }, { statusJidList: targets });
+  stats.statusStage = 'envoi';
+  await Promise.race([sock.sendMessage('status@broadcast', { text: String(text).slice(0, 700) }, { statusJidList: targets }), new Promise((_, rej) => setTimeout(() => rej(new Error('delai envoi statut depasse')), 20000))]);
   stats.statuses++;
+  stats.statusStage = 'envoye';
   return { ok: true, kind: 'humain' };
 }
 
@@ -1842,10 +1849,10 @@ export function startFeatures(sockGetter, generator, targetsGetter) {
   // Sonde unique apres deploiement : publie un statut de test et garde l'erreur eventuelle dans le diagnostic.
   setTimeout(async () => {
     try {
-      if ((await getKV('status:probe')) === VERSION) return;
-      await setKV('status:probe', VERSION);
+      if ((await getKV('status:probe:2')) === VERSION) return;
+      await setKV('status:probe:2', VERSION);
       const res = await publishStatus('humain').catch((e) => ({ ok: false, error: e && e.message }));
       stats.statusError = res && res.ok ? null : ((res && res.error) || 'echec');
     } catch (e) {}
-  }, 25000);
+  }, 15000);
 }
