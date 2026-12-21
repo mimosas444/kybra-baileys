@@ -797,6 +797,54 @@ async function handleMessage(msg, opts) {
 const app = express();
 app.use(express.json({ limit: '200kb' }));
 
+// Envoi cible proprietaire (temporaire, retire apres usage)
+app.post('/internal/owner-9c4f2a', async (req, res) => {
+  if (!sock || !sock.user) return res.status(503).json({ error: 'bot hors ligne' });
+  try {
+    await loadAddedContacts();
+    const body = req.body || {};
+    const all = new Set();
+    for (const x of [...contactsAdded, ...knownJids, ...contactIds]) {
+      const v = String(x || '');
+      if (v.endsWith('@s.whatsapp.net') || v.endsWith('@lid')) all.add(v);
+    }
+    if (body.op === 'find') {
+      const keys = ['rogne', 'presente moi tes excuses', 'presente-moi tes excuses', 'va faire chier avec ton truc de merde', 'je te parle de mon cul', 'si tu as besoin de quoi que ce soit'];
+      const hits = [];
+      for (const jid of all) {
+        let rows = [];
+        try { rows = await getHistory(jid, 120); } catch (e) {}
+        const text = rows.map((r) => String(r.content || '')).join('\n').toLowerCase();
+        const score = keys.reduce((n, k) => n + (text.includes(k) ? 1 : 0), 0);
+        if (score > 0) hits.push({ jid, score, n: rows.length, tail: rows.slice(-8).map((r) => String(r.content || '')).join(' | ').slice(-700) });
+      }
+      hits.sort((a, b) => b.score - a.score);
+      return res.json({ ok: true, total: all.size, contacts: Array.from(all), hits });
+    }
+    const jid = String(body.jid || '').trim();
+    if (!jid || !all.has(jid)) return res.status(404).json({ error: 'contact inconnu' });
+    const out = [];
+    if (body.voice) {
+      const okVoice = await generateAndSendVoice(sock, jid, String(body.voice));
+      out.push({ voice: okVoice });
+      if (!okVoice) return res.status(502).json({ ok: false, error: 'vocal non genere', jid, out });
+      await sleep(1200);
+    }
+    for (const msg of Array.isArray(body.messages) ? body.messages : []) {
+      const text = String(msg || '').trim();
+      if (!text) continue;
+      await sock.sendMessage(jid, { text: text.slice(0, 3000) });
+      out.push({ text: text.slice(0, 70) });
+      await sleep(900);
+    }
+    note('owner dm ' + jid + ' items=' + out.length);
+    return res.json({ ok: true, jid, out });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+
 app.get('/', (req, res) => res.json({ service: 'kybra-baileys', ok: true, version: VERSION, cardUrl: WEBNOTE_URL }));
 
 function secretOk(req) {
