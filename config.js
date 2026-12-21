@@ -1,5 +1,5 @@
 // Identite, chaine, version et catalogue de commandes partages par Kybra.
-export const VERSION = process.env.KYBRA_VERSION || '1.7.5';
+export const VERSION = process.env.KYBRA_VERSION || '1.7.6';
 
 // Quotas quotidiens par utilisateur (remis a zero chaque jour, heure Haiti)
 export const DAILY_IMAGE_LIMIT = Number(process.env.DAILY_IMAGE_LIMIT || 10);
@@ -107,6 +107,18 @@ export const ANNOUNCE_TEXT = [
   '   ✧ VERSION ' + VERSION,
   '   ◉ RELEASE · ' + RELEASE_DATE,
   '',
+  '◈ STATUS : UPDATE INSTALLED',
+].join('\n');
+
+export const ANNOUNCE_DETAILS = [
+  '╭━━━━━━━━━━━━━━━━━━━━━━╮',
+  '       ◈ KYBRA SYSTEM',
+  '       UPDATE CENTER',
+  '╰━━━━━━━━━━━━━━━━━━━━━━╯',
+  '',
+  '   ✧ VERSION ' + VERSION,
+  '   ◉ RELEASE · ' + RELEASE_DATE,
+  '',
   '━━━━━━━━━━━━━━━━━━━━━━━━',
   '',
   '✦ 01 — SMART STICKERS',
@@ -141,6 +153,11 @@ export const ANNOUNCE_TEXT = [
   '   ├─ Réponses plus réfléchies et mieux vérifiées.',
   '   ├─ Recherche web déclenchée plus intelligemment.',
   '   └─ Accents et emojis nettoyés partout.',
+  '',
+  '✦ 07 — FIABILITÉ',
+  '   ├─ Reconnexion et keepalive améliorés.',
+  '   ├─ Historique et messages manqués mieux récupérés.',
+  '   └─ Suppression des relances automatiques inutiles.',
   '',
   '━━━━━━━━━━━━━━━━━━━━━━━━',
   '',
