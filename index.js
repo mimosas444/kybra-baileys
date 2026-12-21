@@ -43,6 +43,8 @@ const msgCount = new Map();
 const groupCache = new Map();
 const handledIds = new Set();
 const lastApologyAt = new Map();
+const lastBotSend = new Map();
+const watchedMsgs = new Set();
 let lastSeenAt = 0;
 let lastSeenWrite = 0;
 let heartbeatTimer = null;
@@ -66,6 +68,10 @@ let sock = null;
 let lastQr = null;
 let starting = false;
 let pairingCode = null;
+
+// Auto-ping interne pour aider Render a ne pas endormir le service.
+const SELF_HEALTH_URL = (process.env.RENDER_EXTERNAL_URL || 'https://kybra-baileys.onrender.com').replace(/\/$/, '') + '/health?self=1';
+setInterval(() => { try { fetch(SELF_HEALTH_URL, { signal: AbortSignal.timeout(15000) }).catch(() => {}); } catch (e) {} }, 8 * 60 * 1000);
 
 fs.mkdirSync(AUTH_DIR, { recursive: true });
 
@@ -192,6 +198,14 @@ async function start() {
       browser: ['Kybra', 'Chrome', '1.0.0'],
     });
 
+    // Trace chaque envoi pour detecter les conversations restees sans reponse.
+    const rawSendMessage = sock.sendMessage.bind(sock);
+    sock.sendMessage = async function (jid, content, opts) {
+      const res = await rawSendMessage(jid, content, opts);
+      try { lastBotSend.set(String(jid), Date.now()); } catch (e) {}
+      return res;
+    };
+
     let backupTimer = null;
     const scheduleBackup = () => {
       if (backupTimer) clearTimeout(backupTimer);
@@ -232,7 +246,7 @@ async function start() {
         try {
           const saved = Number(await getKV('lastSeen').catch(() => null)) || 0;
           lastSeenAt = saved || (Date.now() - 45 * 60 * 1000);
-          await setKV('lastSeen', Date.now()).catch(() => {});
+          if (!saved) await setKV('lastSeen', lastSeenAt).catch(() => {});
           if (heartbeatTimer) clearInterval(heartbeatTimer);
           heartbeatTimer = setInterval(() => { setKV('lastSeen', Date.now()).catch(() => {}); }, 15000);
           note('catchup floor ' + new Date(lastSeenAt).toISOString());
@@ -290,6 +304,32 @@ async function start() {
       }
     });
 
+    // Messages manques / synchronises hors ligne (WhatsApp peut les livrer ici au lieu de messages.upsert).
+    sock.ev.on('messaging-history.set', async (ev) => {
+      try {
+        const msgs = (ev && ev.messages) || [];
+        pushInbound('history set n=' + msgs.length + ' type=' + ((ev && ev.syncType) || '-'));
+        if (!msgs.length) return;
+        const floor = Math.max(Date.now() - 24 * 3600 * 1000, (lastSeenAt || Date.now() - 6 * 3600 * 1000) - 60000);
+        let count = 0;
+        for (const msg of msgs) {
+          try {
+            const jid = (msg.key && msg.key.remoteJid) || '';
+            if (!jid || jid.endsWith('@g.us') || jid === 'status@broadcast' || jid.endsWith('@newsletter')) continue;
+            if (msg.key && msg.key.fromMe) continue;
+            const mts = Number(msg.messageTimestamp || 0) * 1000;
+            if (!mts || mts < floor) continue;
+            const mid = msg.key && msg.key.id;
+            if (mid && handledIds.has(mid)) continue;
+            if (mid) handledIds.add(mid);
+            await handleMessage(msg, { upsertType: 'history', ts: mts });
+            count++;
+            if (count >= 20) break;
+          } catch (e) { pushInbound('  history err ' + e.message); }
+        }
+      } catch (e) { note('history handler failed ' + e.message); }
+    });
+
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
       if (type !== 'notify' && type !== 'append') {
         pushInbound('ignored upsert type=' + type + ' n=' + ((messages || []).length));
@@ -320,7 +360,9 @@ async function start() {
           }
         }
         try {
+          const beforeSend = lastBotSend.get(jid) || 0;
           await handleMessage(msg, { upsertType: type, ts });
+          watchUnanswered(jid, id, beforeSend);
           lastSeenAt = Date.now();
           if (lastSeenAt - lastSeenWrite > 1500) {
             lastSeenWrite = lastSeenAt;
@@ -458,6 +500,22 @@ async function maybeAnnounce(jid) {
   note('announced ' + VERSION + ' to ' + jid);
 }
 
+function watchUnanswered(jid, id, beforeSend) {
+  if (!jid || jid.endsWith('@g.us') || jid === 'status@broadcast' || jid.endsWith('@newsletter')) return;
+  const key = String(id || '') + '|' + jid;
+  if (watchedMsgs.has(key)) return;
+  watchedMsgs.add(key);
+  setTimeout(async () => {
+    try {
+      if (!sock) return;
+      if ((lastBotSend.get(jid) || 0) > beforeSend) return;
+      await sock.sendMessage(jid, { text: 'Oups, je n ai pas pu traiter ton message. Renvoie-le ou reessaie dans un instant 🙏' });
+      note('watchdog fallback ' + jid);
+    } catch (e) { note('watchdog err ' + e.message); }
+    finally { watchedMsgs.delete(key); }
+  }, 125000);
+}
+
 async function handleMessage(msg, opts) {
   const jid = msg.key.remoteJid || '';
   const tsMs = Number(msg.messageTimestamp || 0) * 1000;
@@ -572,6 +630,14 @@ async function handleMessage(msg, opts) {
   const respect = respectGuard({ respectKey, isGroup }, text);
   if (respect && respect.silenced) {
     note('respect silence ' + respectKey + ' ' + respect.remainingMin + 'min');
+    const sKey = 'silence:' + jid;
+    if (Date.now() - (lastBotSend.get(sKey) || 0) > 5 * 60 * 1000) {
+      try {
+        await sock.sendMessage(jid, { text: 'Je te laisse te calmer, on reprend dans ' + respect.remainingMin + ' min.' }, isGroup ? { quoted: msg } : undefined);
+        lastBotSend.set(sKey, Date.now());
+        note('respect closure sent ' + jid);
+      } catch (e) { note('respect closure failed ' + e.message); }
+    }
     return;
   }
 
@@ -720,6 +786,10 @@ async function handleMessage(msg, opts) {
   } catch (e) {
     note('reply failed ' + e.message);
     console.error('reply failed', e.message);
+    try {
+      await sock.sendMessage(jid, { text: 'Oups, petit souci technique de mon cote. Renvoie ton message dans un instant 🙏' }, isGroup ? { quoted: msg } : undefined);
+      note('fallback sent ' + jid);
+    } catch (e2) { note('fallback failed ' + e2.message); }
   }
 }
 
