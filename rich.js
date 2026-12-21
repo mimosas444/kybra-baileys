@@ -666,7 +666,7 @@ export async function collectCards(rawQuery) {
     }
     if (intent === 'product' || site && site.shop && /\/(produit|product|products|shop|boutique|item|dp)\b/i.test(url)) {
       if (site && site.key === 'wyk') {
-        const w = await wykProductCards(topicForProduct(q) || q);
+        const w = await wykProductCards(topicForProduct(q));
         if (w.length) return w;
       }
       const pc = await siteProductCards(url, q);
@@ -680,7 +680,7 @@ export async function collectCards(rawQuery) {
 
   if (intent === 'product') {
     if (site && site.key === 'wyk') {
-      const w = await wykProductCards(topicForProduct(q) || q);
+      const w = await wykProductCards(topicForProduct(q));
       if (w.length) return w;
     }
     if (site && site.url) {
