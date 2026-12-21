@@ -928,7 +928,7 @@ app.get('/diag', (req, res) => {
     aiErrors,
     aiState,
     contacts: contactIds.size,
-    statusTargets: { pns: statusPns.size, known: knownJids.size, contacts: contactIds.size, lids: [...knownJids, ...contactsAdded].filter((j) => String(j).endsWith('@lid')).length },
+    statusTargets: { pns: statusPns.size, known: knownJids.size, contacts: contactIds.size, lids: [...knownJids, ...contactsAdded].filter((j) => String(j).endsWith('@lid')).length, pnTails: Array.from(statusPns).map((j) => String(j).split('@')[0].slice(-4)), lidTails: [...knownJids, ...contactsAdded].filter((j) => String(j).endsWith('@lid')).map((j) => String(j).split('@')[0].slice(-4)) },
     groupIntro: groupIntro.length,
     features: featureStats,
     voices: voiceDiag(),
