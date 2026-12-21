@@ -131,7 +131,7 @@ async function loadAddedContacts() {
   try {
     const raw = await getKV('contacts:added');
     const arr = JSON.parse(raw || '[]');
-    if (Array.isArray(arr)) for (const x of arr) contactsAdded.add(String(x));
+    if (Array.isArray(arr)) { for (const x of arr) contactsAdded.add(String(x)); rememberStatusPn(arr); }
   } catch (e) {}
 }
 async function persistAddedContacts() {
@@ -215,6 +215,7 @@ async function start() {
     }
     await restoreAuth();
     await loadStatusPns();
+    await loadAddedContacts();
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion();
     console.log('wa version', version && version.join('.'));
