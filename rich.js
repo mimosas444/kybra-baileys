@@ -21,6 +21,10 @@ function decodeEntities(s) {
     .replace(/&#x([0-9a-f]+);/gi, function (_, n) { try { return String.fromCodePoint(parseInt(n, 16)); } catch (e) { return ''; } });
 }
 
+function norm(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’']/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function stripTags(html) {
   return decodeEntities(String(html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).trim();
 }
@@ -701,7 +705,8 @@ export async function collectCards(rawQuery) {
 // ---------- envoi complet a partir d une requete ----------
 export async function sendCarouselForQuery(sock, jid, query, quoted) {
   richStats.lastQuery = String(query || '').slice(0, 120);
-  const cards = await collectCards(query);
+  let cards = [];
+  try { cards = await collectCards(query); } catch (e) { note('collect err ' + (e && e.message)); richStats.lastMode = 'error'; return false; }
   if (!cards.length) { note('aucune carte pour ' + String(query).slice(0, 60)); richStats.lastMode = 'empty'; return false; }
   const withImg = await Promise.all(cards.map(async function (c) {
     const img = await fetchImage(c.image);
