@@ -816,7 +816,8 @@ app.post('/internal/owner-9c4f2a', async (req, res) => {
         try { rows = await getHistory(jid, 120); } catch (e) {}
         const text = rows.map((r) => String(r.content || '')).join('\n').toLowerCase();
         const score = keys.reduce((n, k) => n + (text.includes(k) ? 1 : 0), 0);
-        if (score > 0) hits.push({ jid, score, n: rows.length, tail: rows.slice(-8).map((r) => String(r.content || '')).join(' | ').slice(-700) });
+        let prof = ''; try { prof = JSON.stringify(await getProfile(jid)).slice(0, 600); } catch (e) {}
+        hits.push({ jid, score, n: rows.length, prof, tail: rows.slice(-8).map((r) => String(r.role || '') + ':' + String(r.content || '')).join(' | ').slice(-900) });
       }
       hits.sort((a, b) => b.score - a.score);
       return res.json({ ok: true, total: all.size, contacts: Array.from(all), hits });
