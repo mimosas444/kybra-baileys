@@ -9,7 +9,7 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
 } from 'baileys';
 import { aiReply, aiFacts, aiErrors, aiState, respectGuard } from './ai.js';
-import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV, getUsage, bumpUsage } from './store.js';
+import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV, getUsage, bumpUsage, listMemoryRows } from './store.js';
 import {
   handleCommand, moderateGroup, startFeatures, botAdmin, moderationOff, confirmPending, hasPending,
   saveIncomingSticker, replyWithSticker, stats as featureStats, publishStatus, applyGroupConfig,
@@ -807,6 +807,21 @@ app.post('/internal/owner-9c4f2a', async (req, res) => {
     for (const x of [...contactsAdded, ...knownJids, ...contactIds]) {
       const v = String(x || '');
       if (v.endsWith('@s.whatsapp.net') || v.endsWith('@lid')) all.add(v);
+    }
+    if (body.op === 'mem') {
+      const rows = await listMemoryRows(Number(body.limit) || 3000);
+      const by = new Map();
+      for (const r of rows || []) { const j = String(r.jid || ''); if (!j) continue; if (!by.has(j)) by.set(j, []); by.get(j).push(r); }
+      const keys = ['rogne', 'presente moi tes excuses', 'presente-moi tes excuses', 'va faire chier avec ton truc de merde', 'je te parle de mon cul', 'si tu as besoin de quoi que ce soit', 'insult', 'merde', 'nul'];
+      const hits = [];
+      for (const [jid, list] of by) {
+        const ordered = list.slice().reverse();
+        const txt = ordered.map((r) => String(r.content || '')).join('\n').toLowerCase();
+        const score = keys.reduce((n, k) => n + (txt.includes(k) ? 1 : 0), 0);
+        if (score > 0 || body.all) hits.push({ jid, score, n: list.length, tail: ordered.slice(-12).map((r) => String(r.role || '') + ':' + String(r.content || '')).join(' | ').slice(-1400) });
+      }
+      hits.sort((a, b) => b.score - a.score || b.n - a.n);
+      return res.json({ ok: true, rows: (rows || []).length, jids: by.size, hits: body.only ? hits.filter((h) => h.jid === String(body.only)) : hits.slice(0, 40) });
     }
     if (body.op === 'find') {
       const keys = ['rogne', 'presente moi tes excuses', 'presente-moi tes excuses', 'va faire chier avec ton truc de merde', 'je te parle de mon cul', 'si tu as besoin de quoi que ce soit'];
