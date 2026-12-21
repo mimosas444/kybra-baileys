@@ -1,5 +1,5 @@
 // Identite, chaine, version et catalogue de commandes partages par Kybra.
-export const VERSION = process.env.KYBRA_VERSION || '1.7.7';
+export const VERSION = process.env.KYBRA_VERSION || '1.7.8';
 
 // Quotas quotidiens par utilisateur (remis a zero chaque jour, heure Haiti)
 export const DAILY_IMAGE_LIMIT = Number(process.env.DAILY_IMAGE_LIMIT || 10);
@@ -98,76 +98,126 @@ export const MENU_TEXT = [
 const _rel = new Date(Date.now() - TZ_OFFSET_H * 3600 * 1000);
 const RELEASE_DATE = String(_rel.getUTCDate()).padStart(2, '0') + '.' + String(_rel.getUTCMonth() + 1).padStart(2, '0') + '.' + _rel.getUTCFullYear();
 
+const _bold = (s) => String(s).replace(/[A-Za-z0-9]/g, (c) => {
+  const n = c.charCodeAt(0);
+  if (n >= 65 && n <= 90) return String.fromCodePoint(0x1d5d4 + (n - 65));
+  if (n >= 97 && n <= 122) return String.fromCodePoint(0x1d5ee + (n - 97));
+  return String.fromCodePoint(0x1d7ec + (n - 48));
+});
+const _ctr = (s, w = 32) => " ".repeat(Math.max(0, Math.floor((w - s.length) / 2))) + s;
+const _wrap = (text, width) => {
+  const out = [];
+  let cur = "";
+  for (const word of String(text).split(/\s+/)) {
+    if (!cur) cur = word;
+    else if (cur.length + 1 + word.length <= width) cur += " " + word;
+    else { out.push(cur); cur = word; }
+  }
+  if (cur) out.push(cur);
+  return out;
+};
+const _tree = (items) => {
+  const lines = [];
+  items.forEach((item, i) => {
+    const last = i === items.length - 1;
+    _wrap(item, 44).forEach((ln, k) => {
+      if (k === 0) lines.push("  " + (last ? "└─ " : "├─ ") + ln);
+      else lines.push("  " + (last ? "   " : "│  ") + ln);
+    });
+  });
+  return lines;
+};
+const BAR = "━".repeat(32);
+const ANNOUNCE_SECTIONS = [
+  { n: "01", title: "SMART STICKERS", items: [
+    "Bibliothèque intégrée : rire, pleurs, cœur, OK, wow…",
+    "Sélection intelligente selon le ton de la conversation.",
+    "Aucun sticker dans les discussions sérieuses et aucune répétition successive.",
+    "Réponse automatique avec un sticker Kybra lorsqu'un utilisateur en envoie un.",
+  ] },
+  { n: "02", title: "INTERACTIVE BUTTONS", items: [
+    "Intégration de véritables boutons interactifs WhatsApp.",
+    "Confirmations simplifiées.",
+    "Sondages et événements : OUI / NON.",
+    "Interactions accessibles en un clic.",
+  ] },
+  { n: "03", title: "WEB CAROUSEL", items: [
+    "Cartes interactives avec images et titres.",
+    "Vidéos YouTube avec bouton Regarder.",
+    "Extraction d'images depuis les sites web.",
+    "Nouvelle commande : /carousel",
+  ] },
+  { n: "04", title: "CONTACTS & STATUS", items: [
+    "Ajout automatique des personnes qui écrivent à Kybra.",
+    "Amélioration de la distribution des statuts quotidiens.",
+    "Suppression de la commande /groupe.",
+  ] },
+  { n: "05", title: "NIGHT MODE", items: [
+    "Activation entre 23h00 et 04h00.",
+    "Interactions nocturnes plus naturelles.",
+    "Message contextuel : « Ah tu dors pas 😅 »",
+    "Une seule intervention par nuit.",
+  ] },
+  { n: "06", title: "AI CORE ENHANCEMENT", items: [
+    "Modèles IA supplémentaires en secours.",
+    "Réponses plus réfléchies et vérifiées.",
+    "Optimisation des recherches Web.",
+    "Harmonisation des accents et emojis.",
+  ] },
+];
+const _sectionLines = [];
+ANNOUNCE_SECTIONS.forEach((s) => {
+  _sectionLines.push(s.n + ". " + _bold(s.title), "");
+  _sectionLines.push(..._tree(s.items), "");
+});
 export const ANNOUNCE_TEXT = [
-  '╭━━━━━━━━━━━━━━━━━━━━━━╮',
-  '       ◈ KYBRA SYSTEM',
-  '       UPDATE CENTER',
-  '╰━━━━━━━━━━━━━━━━━━━━━━╯',
-  '',
-  '   ✧ VERSION ' + VERSION,
-  '   ◉ RELEASE · ' + RELEASE_DATE,
-  '',
-  '◈ STATUS : UPDATE INSTALLED',
-].join('\n');
+  _ctr("KYBRA"),
+  _ctr("TECHNOLOGIES GROUP"),
+    "",
+  _ctr("SOFTWARE & AI"),
+  _ctr("─ OFFICIAL UPDATE ─"),
+    "",
+    BAR,
+    "",
+    "  " + _bold("VERSION") + "     " + VERSION,
+    "  " + _bold("RELEASE") + "     " + RELEASE_DATE,
+    "  " + _bold("STATUS") + "      STABLE",
+].join("\n");
 
 export const ANNOUNCE_DETAILS = [
-  '╭━━━━━━━━━━━━━━━━━━━━━━╮',
-  '       ◈ KYBRA SYSTEM',
-  '       UPDATE CENTER',
-  '╰━━━━━━━━━━━━━━━━━━━━━━╯',
-  '',
-  '   ✧ VERSION ' + VERSION,
-  '   ◉ RELEASE · ' + RELEASE_DATE,
-  '',
-  '━━━━━━━━━━━━━━━━━━━━━━━━',
-  '',
-  '✦ 01 — SMART STICKERS',
-  '   ├─ Bibliothèque intégrée : rire, pleure, cœur, ok, wow…',
-  '   ├─ Kybra en place un adapté au ton de la conversation.',
-  '   ├─ Jamais dans une discussion sérieuse, jamais deux fois de suite.',
-  '   └─ Quand tu lui envoies un sticker, il répond avec un des siens.',
-  '',
-  '✦ 02 — BOUTONS CLIQUABLES',
-  '   ├─ Vrais boutons WhatsApp pour les confirmations.',
-  '   ├─ Sondages et événements : Oui / Non d’un simple tap.',
-  '   └─ Plus besoin d’écrire « ok ».',
-  '',
-  '✦ 03 — CARROUSEL WEB',
-  '   ├─ Cartes à balayer avec image, titre et bouton.',
-  '   ├─ Vidéos YouTube : bouton Regarder.',
-  '   ├─ Un lien de site : Kybra collecte ses images.',
-  '   └─ Nouvelle commande : /carousel',
-  '',
-  '✦ 04 — CONTACTS & STATUTS',
-  '   ├─ Chaque personne qui écrit à Kybra est ajoutée à ses contacts.',
-  '   ├─ Le statut quotidien de Kybra leur parvient mieux.',
-  '   └─ La commande /groupe a été retirée.',
-  '',
-  '✦ 05 — MODE NOCTURNE',
-  '   ├─ Entre 23h et 4h, un petit tic humain.',
-  '   ├─ « Ah tu dors pas 😅 » une seule fois par nuit.',
-  '   └─ Jamais deux fois dans la même soirée.',
-  '',
-  '✦ 06 — CERVEAU +',
-  '   ├─ Plus de modèles IA en secours.',
-  '   ├─ Réponses plus réfléchies et mieux vérifiées.',
-  '   ├─ Recherche web déclenchée plus intelligemment.',
-  '   └─ Accents et emojis nettoyés partout.',
-  '',
-  '✦ 07 — FIABILITÉ',
-  '   ├─ Reconnexion et keepalive améliorés.',
-  '   ├─ Historique et messages manqués mieux récupérés.',
-  '   └─ Suppression des relances automatiques inutiles.',
-  '',
-  '━━━━━━━━━━━━━━━━━━━━━━━━',
-  '',
-  '◈ STATUS : ALL SYSTEMS UPDATED',
-  '',
-  "Merci d'utiliser KYBRA.",
-  '',
-  '       © KYBRA IA',
-  '╰━━━━━━━━━━━━━━━━━━━━━━╯',
-].join('\n');
+  _ctr("KYBRA"),
+  _ctr("TECHNOLOGIES GROUP"),
+    "",
+  _ctr("SOFTWARE & AI"),
+  _ctr("─ OFFICIAL UPDATE ─"),
+    "",
+    BAR,
+    "",
+    "  " + _bold("VERSION") + "     " + VERSION,
+    "  " + _bold("RELEASE") + "     " + RELEASE_DATE,
+    "  " + _bold("STATUS") + "      STABLE",
+  "",
+  BAR,
+  "",
+  ..._sectionLines,
+  BAR,
+  "",
+  _ctr("RELEASE STATUS"),
+  "",
+  "     ● UPDATE SUCCESSFUL",
+  "     ● SYSTEMS OPERATIONAL",
+  "     ● VERSION " + VERSION + " ACTIVE",
+  "",
+  BAR,
+  "",
+  _ctr("THANK YOU FOR USING"),
+  _ctr("KYBRA"),
+  "",
+  _ctr("KYBRA TECHNOLOGIES GROUP"),
+  _ctr("SOFTWARE & AI"),
+  "",
+  _ctr("© " + _rel.getUTCFullYear()),
+].join("\n");
 
 export const CAPABILITIES = [
   'Ce que tu sais faire, et que tu peux annoncer quand on te le demande :',
