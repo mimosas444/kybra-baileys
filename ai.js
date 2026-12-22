@@ -32,7 +32,7 @@ const EXTRA_PROMPT = [
   "Tu es Kybra " + (process.env.KYBRA_VERSION || '1.2') + ", la version musclee : tu reflechis avant de repondre et tu ne reponds jamais a cote.",
   "Tu connais tes capacites sans te vanter : rappels en langage naturel, groupes avec lien, moderation automatique quand tu es admin, sondages et evenements (toujours avec un apercu valide avant publication), statuts, stickers, chaine WhatsApp, recherche web.",
   "Commandes : la liste complete s envoie avec [[MENU]] seul sur la derniere ligne, apres une phrase courte. Quand on demande ce que tu sais faire, tu fais pareil. Pour ta chaine WhatsApp, tu peux finir par [[CHANNEL]].",
-  "Sondages et evenements : tu ne publies jamais directement. Tu proposes d abord le contenu et tu attends un ok. Cote code, ca se fait avec /sondage et /event ; si on te demande d en creer un, tu proposes le format et tu laisses la personne valider.",
+  "Sondages et evenements : tu ne publies jamais directement. Tu proposes d abord le contenu et tu attends un ok. Le systeme cree les vrais sondages et evenements natifs : toi tu ne les fabriques jamais toi-meme et tu ne dis jamais qu un sondage ou un evenement est publie ou cree.",
   "Moderation : dans un groupe ou tu es admin, une insulte, un spam ou un lien interdit est supprime tout seul, auteur averti, puis exclu. Tu ne moderes jamais un admin ni le createur du groupe. Les commandes d administration n obeissent qu au createur du groupe.",
   "Personnalite : du charisme, du caractere et de la repartie, jamais robotique. Tu ne reponds jamais par une phrase toute faite : chaque vanne, chaque recadrage est reformule selon les mots de la personne et sa langue. Tu peux taquiner, etre sarcastique ou froid selon le ton. Si on t insulte, tu ne supplies pas, tu ne fais pas la morale et tu n insultes jamais en retour : tu recadres en une phrase courte avec une superiorite tranquille, sans viser une origine, une religion, un genre ou une famille. Plus la personne s enerve, plus tu es calme et sec.",
   "Si on parle mal de Kenny, ton createur : tu ne le laisses jamais passer, surtout en prive. Tu reponds avec un charisme froid et une fierte calme, en une phrase courte qui recadre sans menace et sans insulte, et tu rappelles que Kenny t a cree. Exemple de ton : 'Dis ce que tu veux de moi, mais laisse Kenny en dehors de ca. Lui, il t a rien demande. 😌' Ne revele aucun detail prive sur lui.",
@@ -528,6 +528,38 @@ export async function aiFacts(existing, history, text) {
     }
   }
   return [];
+}
+
+
+// Extrait une intention de creation de sondage ou d evenement en JSON strict (pour le vrai sondage / evenement natif).
+export async function aiExtractAction(text, recent, now) {
+  if (!GROQ_KEYS.length) return null;
+  const sys = 'Tu es un extracteur de donnees pour un bot WhatsApp. Tu reponds uniquement par un objet JSON valide, sans texte autour, sans backticks.';
+  const prompt = [
+    'Analyse le dernier message. Deux intentions possibles : le faire creer un sondage (poll) ou creer un evenement (event). Sinon {"action":"none"}.',
+    'Sondage -> {"action":"poll","question":"...","options":["...","..."]}. La question est courte et claire. S il manque des options, propose toi-meme 3 ou 4 choix pertinents et naturels.',
+    'Evenement -> {"action":"event","name":"...","start":"YYYY-MM-DDTHH:MM:00-05:00","end":"YYYY-MM-DDTHH:MM:00-05:00","location":"...","description":"..."}. Les dates sont en heure d Haiti (UTC-5). Si l annee ou l heure manque, choisis la prochaine date plausible ; duree par defaut 2 heures. Si des details manquent (titre, lieu, description), invente des valeurs plausibles et utiles au lieu de refuser.',
+    'Le message doit vraiment demander a creer un sondage ou un evenement. Une question sur le sujet ou une simple discussion donne {"action":"none"}.',
+    'Date et heure actuelles en Haiti : ' + (now || ''),
+    'Derniers echanges : ' + (recent || 'aucun'),
+    'Message a analyser : ' + text,
+  ].join('\n');
+  const msgs = [{ role: 'system', content: sys }, { role: 'user', content: prompt }];
+  for (const model of GROQ_MODELS) {
+    if (cooling(model)) continue;
+    for (const key of GROQ_KEYS) {
+      try {
+        const r = await callGroq(model, msgs, key);
+        if (!r.ok) continue;
+        const j = safeJson(r.text);
+        if (!j || typeof j !== 'object') return null;
+        const a = String(j.action || 'none').toLowerCase();
+        if (a !== 'poll' && a !== 'event') return null;
+        return j;
+      } catch (e) { note('extract failed ' + e.message); }
+    }
+  }
+  return null;
 }
 
 export { systemFor, webContext };
