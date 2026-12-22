@@ -32,7 +32,7 @@ let getTargets = () => [];
 
 export const stats = {
   reminders: 0, moderated: 0, kicked: 0, warned: 0, polls: 0, events: 0,
-  statuses: 0, channel: 0, groups: 0, stickers: 0, commands: 0, statusError: null, statusStage: null, statusAt: null,
+  statuses: 0, channel: 0, groups: 0, stickers: 0, commands: 0, statusError: null, statusStage: null, statusAt: null, lastPollError: null, lastEventError: null,
   purged: 0, delFailed: 0, images: 0, lists: 0, welcomes: 0,
 };
 
@@ -615,6 +615,10 @@ export async function executiveAction(sock, jid, sender, msg, text, kind, sender
 function setPending(jid, kind, data, author) {
   pending.set(jid, { kind, data, author, at: Date.now() });
 }
+export function stampPending(jid, author) {
+  const p = pending.get(jid);
+  if (p) p.author = author;
+}
 
 export function hasPending(jid) {
   const p = pending.get(jid);
@@ -631,9 +635,10 @@ export async function proposePoll(sock, jid, question, options, quoted, direct) 
   }
   setPending(jid, 'poll', { question: String(question).slice(0, 200), options: opts });
   if (direct) {
-    await sendPollNative(sock, jid, question, opts);
+    const okDirect = await sendPollNative(sock, jid, question, opts);
     pending.delete(jid);
-    return true;
+    if (!okDirect) await sock.sendMessage(jid, { text: 'Je n ai pas reussi a creer le sondage. Reessaie dans un instant.' }).catch(() => {});
+    return okDirect;
   }
   const preview = [
     '*📊 Apercu du sondage*',
@@ -663,7 +668,9 @@ export async function proposeEvent(sock, jid, ev, quoted, direct) {
   if (direct) {
     const okD = await sendEvent(sock, jid, ev);
     if (!okD) {
-      await sock.sendMessage(jid, { text: '*🗓️ ' + ev.name + '*\n🕒 ' + fmtFull(ev.start) + (ev.location ? '\n📍 ' + ev.location : '') });
+      await sock.sendMessage(jid, { text: 'Je n ai pas reussi a creer l evenement. Reessaie dans un instant.' }).catch(() => {});
+      pending.delete(jid);
+      return false;
     }
     pending.delete(jid);
     return true;
@@ -690,24 +697,24 @@ export async function proposeEvent(sock, jid, ev, quoted, direct) {
 
 async function sendEvent(sock, jid, ev) {
   try {
-    const mod = await import('baileys');
-    const genFrom = mod.generateWAMessageFromContent || (mod.default && mod.default.generateWAMessageFromContent);
-    if (!genFrom) return false;
-    const msg = genFrom(jid, {
-      eventMessage: {
-        name: ev.name,
-        description: ev.description || '',
-        startTime: Math.floor(ev.start.getTime() / 1000),
-        endTime: Math.floor((ev.end || new Date(ev.start.getTime() + 2 * 3600 * 1000)).getTime() / 1000),
-        isCanceled: false,
-        extraGuestsAllowed: true,
-        location: ev.location ? { name: ev.location, degreesLatitude: 0, degreesLongitude: 0 } : undefined,
-      },
-    }, { userJid: sock.user && sock.user.id });
-    await sock.relayMessage(jid, msg.message, { messageId: msg.key.id });
+    const startDate = ev.start instanceof Date ? ev.start : new Date(ev.start);
+    if (isNaN(startDate.getTime())) throw new Error('date de debut invalide');
+    const endDate = ev.end ? (ev.end instanceof Date ? ev.end : new Date(ev.end)) : new Date(startDate.getTime() + 2 * 3600 * 1000);
+    const content = { event: {
+      name: String(ev.name || 'Evenement').slice(0, 120),
+      description: String(ev.description || '').slice(0, 300),
+      startDate,
+      endDate: isNaN(endDate.getTime()) ? undefined : endDate,
+      location: ev.location ? { name: String(ev.location).slice(0, 120), degreesLatitude: 0, degreesLongitude: 0 } : undefined,
+      extraGuestsAllowed: true,
+    } };
+    const msg = await sock.sendMessage(jid, content);
+    if (!msg) throw new Error('aucun message genere');
     stats.events++;
+    stats.lastEventError = null;
     return true;
   } catch (e) {
+    stats.lastEventError = (e && e.message) || String(e);
     return false;
   }
 }
@@ -726,17 +733,13 @@ export async function confirmPending(sock, jid, text, author) {
   if (!/^(ok+|okay|oui|yep|vas[- ]?y|go|c'?est bon|envoie|publie|valide|d'?accord|parfait|👍)\b/.test(s)) return false;
   pending.delete(jid);
   if (p.kind === 'poll') {
-    await sendPollNative(sock, jid, p.data.question, p.data.options);
+    const okPoll = await sendPollNative(sock, jid, p.data.question, p.data.options);
+    if (!okPoll) await sock.sendMessage(jid, { text: 'Je n ai pas reussi a publier le sondage. Reessaie dans un instant.' }).catch(() => {});
     return true;
   }
   if (p.kind === 'event') {
-    const ok = await sendEvent(sock, jid, p.data);
-    if (!ok) {
-      await sock.sendMessage(jid, {
-        text: '*🗓️ ' + p.data.name + '*\n🕒 ' + fmtFull(p.data.start) + (p.data.location ? '\n📍 ' + p.data.location : '') + (p.data.description ? '\n\n' + p.data.description : ''),
-      });
-    }
-    stats.events++;
+    const okEv = await sendEvent(sock, jid, p.data);
+    if (!okEv) await sock.sendMessage(jid, { text: 'Je n ai pas reussi a creer l evenement. Reessaie dans un instant.' }).catch(() => {});
     return true;
   }
   return true;
@@ -883,26 +886,34 @@ async function protoGen() {
 }
 
 async function sendPollNative(sock, jid, question, options) {
-  const gen = await protoGen();
-  if (gen) {
-    try {
-      const msg = gen(jid, {
-        pollCreationMessage: {
-          name: String(question).slice(0, 200),
-          options: options.slice(0, 12).map((o) => ({ optionName: String(o).slice(0, 90) })),
-          selectableOptionsCount: 1,
-        },
-      }, { userJid: sock.user && sock.user.id });
-      await sock.relayMessage(jid, msg.message, { messageId: msg.key.id });
-      stats.polls++;
-      return true;
-    } catch (e) {}
-  }
+  const name = String(question || '').slice(0, 200);
+  const values = (options || []).map((o) => String(o).trim()).filter(Boolean).slice(0, 12);
+  if (!name || values.length < 2) { stats.lastPollError = 'question ou options invalides'; return false; }
   try {
-    await sock.sendMessage(jid, { poll: { name: String(question).slice(0, 200), values: options.slice(0, 12), selectableCount: 1 } });
+    const msg = await sock.sendMessage(jid, { poll: { name, values, selectableCount: 1 } });
+    if (!msg) throw new Error('aucun message genere');
     stats.polls++;
+    stats.lastPollError = null;
     return true;
   } catch (e) {
+    stats.lastPollError = (e && e.message) || String(e);
+  }
+  try {
+    const gen = await protoGen();
+    if (!gen) return false;
+    const msg = gen(jid, {
+      pollCreationMessageV3: {
+        name,
+        options: values.map((optionName) => ({ optionName })),
+        selectableOptionsCount: 1,
+      },
+    }, { userJid: sock.user && sock.user.id });
+    await sock.relayMessage(jid, msg.message, { messageId: msg.key.id });
+    stats.polls++;
+    stats.lastPollError = null;
+    return true;
+  } catch (e) {
+    stats.lastPollError = ((stats.lastPollError ? stats.lastPollError + ' | ' : '') + ((e && e.message) || String(e)));
     return false;
   }
 }
