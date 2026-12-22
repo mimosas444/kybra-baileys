@@ -8,11 +8,11 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
 } from 'baileys';
-import { aiReply, aiFacts, aiErrors, aiState, respectGuard } from './ai.js';
+import { aiReply, aiFacts, aiExtractAction, aiErrors, aiState, respectGuard } from './ai.js';
 import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV, getUsage, bumpUsage } from './store.js';
 import {
   handleCommand, moderateGroup, startFeatures, botAdmin, moderationOff, confirmPending, hasPending,
-  saveIncomingSticker, replyWithSticker, stats as featureStats, publishStatus, applyGroupConfig,
+  saveIncomingSticker, replyWithSticker, stats as featureStats, publishStatus, applyGroupConfig, proposePoll, proposeEvent, stampPending,
   resolveGroup, getGroupConfig, sendAnnouncement, rememberMessage, onParticipantsUpdate,
   adminStatusMap, generateAndSendImage, imageDiag,
 } from './features.js';
@@ -679,6 +679,47 @@ async function handleMessage(msg, opts) {
       return;
     }
   } catch (e) { note('command failed ' + e.message); }
+
+  // ---------- demandes naturelles de sondage / evenement : vrais messages natifs ----------
+  if (!isCmd) {
+    try {
+      const plain = String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      const verb = /\b(cree|creer|fais|faire|lance|lancer|organise|organiser|prepare|preparer|monte|genere|generer|besoin|veux|fe|kreye|ranje|met|mets)\b/.test(plain);
+      const wantsPoll = verb && /\b(sondage|sondages|sondaj|poll|vote)\b/.test(plain);
+      const wantsEvent = verb && /\b(evenement|evenements|evenman|event|soiree|fete|anniversaire|sortie|activite|rencontre|rdv|rendez-vous)\b/.test(plain);
+      if (wantsPoll || wantsEvent) {
+        const hist = await getHistory(jid, 8).catch(() => []);
+        const recent = (hist || []).slice(-6).map((h) => (h.role === 'assistant' ? 'Kybra' : 'User') + ': ' + String(h.content || '').slice(0, 300)).join(' | ');
+        const nowStr = new Date().toLocaleString('fr-FR', { timeZone: 'America/Port-au-Prince', dateStyle: 'full', timeStyle: 'short' });
+        const act = await aiExtractAction(text, recent, nowStr).catch(() => null);
+        if (act && act.action === 'poll') {
+          const opts = (Array.isArray(act.options) ? act.options : []).map((o) => String(o).trim()).filter(Boolean).slice(0, 12);
+          if (act.question && opts.length >= 2) {
+            await sleep(humanDelay(text, ''));
+            await proposePoll(sock, jid, String(act.question), opts, msg, false);
+            stampPending(jid, senderPn || sender);
+            note('poll proposal ' + idOf(jid));
+            await pushHistory(jid, 'user', text).catch(() => {});
+            return;
+          }
+        }
+        if (act && act.action === 'event') {
+          const st = new Date(act.start);
+          if (act.name && !isNaN(st.getTime())) {
+            const en = act.end ? new Date(act.end) : new Date(st.getTime() + 2 * 3600 * 1000);
+            const pe = { name: String(act.name).slice(0, 120), start: st, end: isNaN(en.getTime()) ? new Date(st.getTime() + 2 * 3600 * 1000) : en, location: String(act.location || '').slice(0, 120), description: String(act.description || '').slice(0, 300) };
+            await sleep(humanDelay(text, ''));
+            await proposeEvent(sock, jid, pe, msg, false);
+            stampPending(jid, senderPn || sender);
+            note('event proposal ' + idOf(jid));
+            await pushHistory(jid, 'user', text).catch(() => {});
+            return;
+          }
+        }
+        note('intent non aboutie ' + (act ? act.action : 'null'));
+      }
+    } catch (e) { note('natural poll/event failed ' + e.message); }
+  }
 
   // ---------- barème de respect : silence radio après 4-5 insultes ----------
   const respectKey = jid + '|' + idOf(senderPn || sender);
