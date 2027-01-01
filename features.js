@@ -800,6 +800,34 @@ export async function replyWithSticker(sock, jid, own) {
 }
 
 // ---------- statuts : publication retiree (economie de bande passante) ----------
+// Publication manuelle ou automatique d une video en statut WhatsApp (une seule fois).
+export async function publishStatusVideo(sock, filePath, caption, jidList) {
+  try {
+    if (!fs.existsSync(filePath)) { stats.statusError = 'video introuvable'; return { ok: false, error: stats.statusError }; }
+    const buf = fs.readFileSync(filePath);
+    if (!buf || buf.length < 1000) { stats.statusError = 'video vide'; return { ok: false, error: stats.statusError }; }
+    const viewers = Array.from(new Set((jidList || []).filter((j) => /^\d{6,}@s\.whatsapp\.net$/.test(String(j)))));
+    const cap = String(caption || '').slice(0, 120);
+    const opts = { statusJidList: viewers, backgroundColor: '#000000', font: 0 };
+    let msg = null;
+    let firstErr = '';
+    try {
+      msg = await sock.sendMessage('status@broadcast', { video: buf, mimetype: 'video/mp4', caption: cap }, opts);
+    } catch (e1) {
+      firstErr = (e1 && e1.message) || String(e1);
+      msg = await sock.sendMessage('status@broadcast', { video: { url: filePath }, mimetype: 'video/mp4', caption: cap }, opts);
+    }
+    stats.statuses++;
+    stats.statusAt = new Date().toISOString();
+    stats.statusStage = 'video';
+    stats.statusError = null;
+    return { ok: true, id: (msg && msg.key && msg.key.id) || null, viewers: viewers.length, size: buf.length, firstErr: firstErr || undefined };
+  } catch (e) {
+    stats.statusError = (e && e.message) || String(e);
+    return { ok: false, error: stats.statusError };
+  }
+}
+
 
 // ---------- historique, purge, sondages natifs, listes, images, accueil ----------
 export function rememberMessage(jid, msg, text, sender) {
