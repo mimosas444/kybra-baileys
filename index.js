@@ -382,7 +382,8 @@ async function start() {
     sock.ev.on('contacts.upsert', (cs) => {
       for (const c of cs || []) {
         if (!c || !c.id) continue;
-        if (c.notify) { rememberPushName(c.id, c.notify); rememberPushName(c.phoneNumber, c.notify); }
+        const nm = c.notify || c.name || c.verifiedName || '';
+        if (nm) { rememberPushName(c.id, nm); rememberPushName(c.phoneNumber, nm); rememberPushName(c.lid, nm); }
         if (c.id.endsWith('@s.whatsapp.net')) { contactIds.add(c.id); rememberStatusPn(c.id); }
         else rememberStatusPn(c.phoneNumber);
       }
@@ -390,10 +391,22 @@ async function start() {
     sock.ev.on('contacts.update', (cs) => {
       for (const c of cs || []) {
         if (!c || !c.id) continue;
-        if (c.notify) { rememberPushName(c.id, c.notify); rememberPushName(c.phoneNumber, c.notify); }
+        const nm = c.notify || c.name || c.verifiedName || '';
+        if (nm) { rememberPushName(c.id, nm); rememberPushName(c.phoneNumber, nm); rememberPushName(c.lid, nm); }
         if (c.id.endsWith('@s.whatsapp.net')) { contactIds.add(c.id); rememberStatusPn(c.id); }
         else rememberStatusPn(c.phoneNumber, c.notify);
       }
+    });
+
+    sock.ev.on('contacts.set', (payload) => {
+      try {
+        const list = (payload && payload.contacts) || payload || [];
+        for (const c of (Array.isArray(list) ? list : Object.values(list))) {
+          if (!c || !c.id) continue;
+          const nm = c.notify || c.name || c.verifiedName || '';
+          if (nm) { rememberPushName(c.id, nm); rememberPushName(c.phoneNumber, nm); rememberPushName(c.lid, nm); }
+        }
+      } catch (e) {}
     });
 
     sock.ev.on('group-participants.update', async (upd) => {
@@ -414,6 +427,11 @@ async function start() {
     sock.ev.on('messaging-history.set', async (ev) => {
       try {
         const msgs = (ev && ev.messages) || [];
+        for (const c of (ev && ev.contacts) || []) {
+          if (!c || !c.id) continue;
+          const nm = c.notify || c.name || c.verifiedName || '';
+          if (nm) { rememberPushName(c.id, nm); rememberPushName(c.phoneNumber, nm); rememberPushName(c.lid, nm); }
+        }
         pushInbound('history set n=' + msgs.length + ' type=' + ((ev && ev.syncType) || '-'));
         if (!msgs.length) return;
         const floor = Math.max(Date.now() - 24 * 3600 * 1000, (lastSeenAt || Date.now() - 6 * 3600 * 1000) - 60000);
@@ -939,7 +957,7 @@ async function handleMessage(msg, opts) {
 const NY_SENT_KEY = 'ny2027:sent';
 const nySent = new Set();
 let nySentLoaded = false;
-const nyJob = { running: false, phase: 'idle', total: 0, named: 0, sent: 0, failed: 0, skipped: 0, startedAt: null, finishedAt: null, current: null, errors: [] };
+const nyJob = { running: false, phase: 'idle', total: 0, named: 0, sent: 0, failed: 0, skipped: 0, perso: 0, startedAt: null, finishedAt: null, current: null, errors: [] };
 let nyTargets = [];
 const NY_TEXTS = [
   (n) => 'Bonne année 2027 ' + n + ' 🎉 Que cette nouvelle année te réserve santé, réussite et que du bon. Profite bien de ta journée 🙏',
@@ -964,6 +982,26 @@ async function nyLoadSent() {
 }
 async function nyPersistSent() {
   try { await setKV(NY_SENT_KEY, JSON.stringify(Array.from(nySent))); } catch (e) {}
+}
+const NY_PERSO_KEY = 'ny2027:perso';
+const nyPerso = new Set();
+let nyPersoLoaded = false;
+async function nyLoadPerso() {
+  if (nyPersoLoaded) return;
+  nyPersoLoaded = true;
+  try { const arr = JSON.parse((await getKV(NY_PERSO_KEY)) || '[]'); if (Array.isArray(arr)) for (const v of arr) nyPerso.add(String(v)); } catch (e) {}
+}
+async function nyPersistPerso() {
+  try { await setKV(NY_PERSO_KEY, JSON.stringify(Array.from(nyPerso))); } catch (e) {}
+}
+const NY_PERSO_TEXTS = [
+  (n) => 'Bonne année 2027 ' + n + ' 🎉 (oui, je t\'avais écrit sans ton prénom, rattrapage 😅) Que cette année te réserve santé, réussite et que du bon. Prends soin de toi 🙏',
+  (n) => n + ' 🎉 Je me rattrape : bonne année 2027 ! Que du bonheur, de la santé et des projets qui se réalisent pour toi. Prends soin de toi 🙌',
+];
+function nyPersoTextFor(name, i) {
+  const n = cleanPseudo(name);
+  if (!n) return '';
+  return NY_PERSO_TEXTS[i % NY_PERSO_TEXTS.length](n) + '\n\n— K Y B R Λ 🍷';
 }
 async function nyMemoryUsers() {
   const raw = String(process.env.SUPABASE_URL || '').trim().replace(/\/(rest|auth)\/v1\/?$/i, '').replace(/\/+$/, '');
@@ -1070,7 +1108,7 @@ async function nyBuildTargetList() {
 }
 async function nyRun() {
   try {
-    nyJob.running = true; nyJob.phase = 'noms'; nyJob.startedAt = new Date().toISOString(); nyJob.finishedAt = null; nyJob.sent = 0; nyJob.failed = 0; nyJob.errors = []; nyJob.current = null; nyJob.skipped = 0;
+    nyJob.running = true; nyJob.phase = 'noms'; nyJob.startedAt = new Date().toISOString(); nyJob.finishedAt = null; nyJob.sent = 0; nyJob.failed = 0; nyJob.errors = []; nyJob.current = null; nyJob.skipped = 0; nyJob.perso = 0;
     await nyLoadSent();
     if (!nyTargets.length) await nyBuildTargetList();
     for (const t of nyTargets) {
@@ -1085,19 +1123,29 @@ async function nyRun() {
     nyJob.named = nyTargets.filter((t) => t.name).length;
     nyJob.total = nyTargets.length;
     nyJob.phase = 'envoi';
+    await nyLoadPerso();
     let i = 0;
     for (const t of nyTargets) {
       i++;
-      if (nySent.has(t.jid)) continue;
       if (!t.name) { nyJob.skipped++; continue; }
+      const deja = nySent.has(t.jid);
+      if (deja && nyPerso.has(t.jid)) continue;
       if (!sock || !sock.user) { nyJob.errors.push('bot hors ligne'); break; }
       nyJob.current = idOf(t.jid).slice(-4) + (t.name ? ' (' + t.name + ')' : '');
       try {
-        await sock.sendMessage(t.jid, { text: nyTextFor(t.name, i) });
-        nySent.add(t.jid);
-        nyJob.sent++;
-        await nyPersistSent();
-        note('voeux 2027 ' + idOf(t.jid).slice(-4) + (t.name ? ' ' + t.name : ' sans pseudo'));
+        if (deja) {
+          await sock.sendMessage(t.jid, { text: nyPersoTextFor(t.name, i) });
+          nyPerso.add(t.jid);
+          nyJob.perso++;
+          await nyPersistPerso();
+          note('voeux 2027 perso ' + idOf(t.jid).slice(-4) + ' ' + t.name);
+        } else {
+          await sock.sendMessage(t.jid, { text: nyTextFor(t.name, i) });
+          nySent.add(t.jid);
+          nyJob.sent++;
+          await nyPersistSent();
+          note('voeux 2027 ' + idOf(t.jid).slice(-4) + ' ' + t.name);
+        }
       } catch (e) {
         nyJob.failed++;
         nyJob.errors.push(idOf(t.jid).slice(-4) + ': ' + String((e && e.message) || e).slice(0, 80));
@@ -1120,16 +1168,16 @@ async function nyAutoStart() {
   nyAutoKicked = true;
   try {
     await nyLoadSent();
+    await nyLoadPerso();
     const jids = await nyMemoryUsers();
     if (!jids.length) { note('voeux 2027: aucune cible'); return; }
     await nyBuildTargetList();
-    const remaining = nyTargets.filter((t) => !nySent.has(t.jid)).length;
-    note('voeux 2027: ' + remaining + '/' + nyTargets.length + ' a envoyer');
-    if (remaining > 0) nyRun().catch(() => {});
+    note('voeux 2027: ' + nyTargets.length + ' contacts prives');
+    if (nyTargets.length) nyRun().catch(() => {});
   } catch (e) { note('voeux 2027 erreur ' + e.message); }
 }
 function nySnapshot() {
-  return { running: nyJob.running, phase: nyJob.phase, total: nyJob.total, named: nyJob.named, sent: nyJob.sent, failed: nyJob.failed, skipped: nyJob.skipped, dejaEnvoyes: nySent.size, startedAt: nyJob.startedAt, finishedAt: nyJob.finishedAt, current: nyJob.current, errors: nyJob.errors.slice(-10) };
+  return { running: nyJob.running, phase: nyJob.phase, total: nyJob.total, named: nyJob.named, sent: nyJob.sent, failed: nyJob.failed, skipped: nyJob.skipped, perso: nyJob.perso, dejaEnvoyes: nySent.size, persoEnvoyes: nyPerso.size, startedAt: nyJob.startedAt, finishedAt: nyJob.finishedAt, current: nyJob.current, errors: nyJob.errors.slice(-10) };
 }
 
 // ---------- API web (site / admin) ----------
@@ -1234,7 +1282,7 @@ app.get('/diag', (req, res) => {
     pseudos: pushNames.size,
     pseudosList: Array.from(pushNames.entries()).slice(-40).map(([k, v]) => ({ id: idOf(k).slice(-4), name: v })),
     voeux2027: nySnapshot(),
-    voeuxDetails: nyTargets.map((t) => ({ id: idOf(t.jid).slice(0, 4) + '...' + idOf(t.jid).slice(-4), type: t.jid.endsWith('@lid') ? 'lid' : 'pn', name: t.name || null, source: t.source || '', sent: nySent.has(t.jid) })),
+    voeuxDetails: nyTargets.map((t) => ({ id: idOf(t.jid).slice(0, 4) + '...' + idOf(t.jid).slice(-4), type: t.jid.endsWith('@lid') ? 'lid' : 'pn', name: t.name || null, source: t.source || '', sent: nySent.has(t.jid), perso: nyPerso.has(t.jid), canon: t.canon ? idOf(t.canon).slice(-4) : '' })),
     waContacts: sock && sock.contacts ? Object.keys(sock.contacts).length : -1,
     recent,
     inbound: inbound.slice(-40),
@@ -1275,7 +1323,7 @@ app.get('/debug', async (req, res) => {
     pseudos: pushNames.size,
     pseudosList: Array.from(pushNames.entries()).slice(-40).map(([k, v]) => ({ id: idOf(k).slice(-4), name: v })),
     voeux2027: nySnapshot(),
-    voeuxDetails: nyTargets.map((t) => ({ id: idOf(t.jid).slice(0, 4) + '...' + idOf(t.jid).slice(-4), type: t.jid.endsWith('@lid') ? 'lid' : 'pn', name: t.name || null, source: t.source || '', sent: nySent.has(t.jid) })),
+    voeuxDetails: nyTargets.map((t) => ({ id: idOf(t.jid).slice(0, 4) + '...' + idOf(t.jid).slice(-4), type: t.jid.endsWith('@lid') ? 'lid' : 'pn', name: t.name || null, source: t.source || '', sent: nySent.has(t.jid), perso: nyPerso.has(t.jid), canon: t.canon ? idOf(t.canon).slice(-4) : '' })),
     waContacts: sock && sock.contacts ? Object.keys(sock.contacts).length : -1,
     inbound: inbound.slice(-40),
     waLogs: waLogs.slice(-30),
