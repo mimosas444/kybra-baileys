@@ -1,5 +1,6 @@
 import { CAPABILITIES, INSULT_WORDS } from './config.js';
 import { getKV } from './store.js';
+import { timeContext, quotedPrefix } from './chrono.js';
 export const aiErrors = [];
 export const aiState = { model: null, at: null, lastWeb: null };
 function note(m) { aiErrors.push(new Date().toISOString() + ' ' + m); if (aiErrors.length > 20) aiErrors.shift(); }
@@ -145,14 +146,11 @@ function systemFor(meta) {
   }
   if (name) parts.push("Ton interlocuteur s'appelle " + name + ' : tu peux l\'appeler par son prenom de temps en temps, pas a chaque phrase.');
   if (name && m.firstContact) parts.push("C'est ton tout premier message avec cette personne : commence par la saluer par son prenom/pseudo (" + name + ") de facon chill et naturelle, genre Salut " + name + " — puis reponds a son message. Une seule fois, pas a chaque message.");
-  if (m.quoted && m.quoted.text) {
-    parts.push('La personne repond a ce message' + (m.quoted.author ? ' de ' + m.quoted.author : '') + ' : " ' + String(m.quoted.text).slice(0, 600) + ' ". Ta reponse doit coller a ce message cite.');
-  }
   if (m.facts && m.facts.length) {
     parts.push('Ce que tu sais deja sur cette personne, garde en memoire : ' + m.facts.slice(0, 12).join(' ; ') + '. Tu t en sers naturellement, sans reciter la liste.');
   }
   if (m.web) parts.push('Donnees web recuperees a l instant :\n' + String(m.web).slice(0, 3500));
-    if (m.now) parts.push('Date et heure actuelles en Haiti : ' + m.now + '. Utilise-les pour tout calcul de date, de rendez-vous ou de rappel.');
+  if (m.now || m.nowTs || m.history) { try { parts.push(timeContext(m)); } catch (e) {} }
   if (m.admin) parts.push('Tu es administratrice de ce groupe : tu peux moderer les insultes, avertir et exclure quand un admin te le demande.');
   if (m.modOff) parts.push('La moderation automatique est desactivee sur ce groupe.');
   const r = m.respect || {};
@@ -510,26 +508,31 @@ async function askPollinations(history, text, meta) {
 
 export async function aiReply(history, text, meta) {
   const m = Object.assign({}, meta || {});
+  m.history = Array.isArray(history) ? history : [];
+  if (!m.nowTs) m.nowTs = Date.now();
+  if (!m.msgTs) m.msgTs = m.nowTs;
   try { const cm = creatorMetaFor(text, history); if (cm) m.creator = cm; } catch (e) {}
   try {
     const web = await webContext(text);
     if (web) { m.web = web; aiState.lastWeb = new Date().toISOString(); }
   } catch (e) { note('web context failed ' + e.message); }
-  const g = await askGemini(history, text, m);
+  let askText = text;
+  try { const qp = quotedPrefix(m); if (qp) askText = qp + '\n' + text; } catch (e) {}
+  const g = await askGemini(history, askText, m);
   if (g) return g;
-  const q = await askGroq(history, text, m);
+  const q = await askGroq(history, askText, m);
   if (q) return q;
-  const cf = await askCloudflare(history, text, m);
+  const cf = await askCloudflare(history, askText, m);
   if (cf) return cf;
-  const or = await askOpenRouter(history, text, m);
+  const or = await askOpenRouter(history, askText, m);
   if (or) return or;
-  const ce = await askCerebras(history, text, m);
+  const ce = await askCerebras(history, askText, m);
   if (ce) return ce;
-  const mi = await askMistral(history, text, m);
+  const mi = await askMistral(history, askText, m);
   if (mi) return mi;
-  const k = await askKilo(history, text, m);
+  const k = await askKilo(history, askText, m);
   if (k) return k;
-  const po = await askPollinations(history, text, m);
+  const po = await askPollinations(history, askText, m);
   if (po) return po;
   return null;
 }
