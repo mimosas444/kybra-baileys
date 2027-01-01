@@ -52,16 +52,17 @@ export async function getHistory(jid, n) {
   n = n || 8;
   if (!enabled) return (mem.get(jid) || []).slice(-n);
   try {
-    const q =
-      URL +
-      '/rest/v1/wa_memory?jid=eq.' +
-      encodeURIComponent(jid) +
-      '&select=role,content&order=created_at.desc&limit=' +
-      n;
-    const r = await fetch(q, { headers: headers() });
+    const base = URL + '/rest/v1/wa_memory?jid=eq.' + encodeURIComponent(jid);
+    let r = await fetch(base + '&select=role,content,created_at&order=created_at.desc&limit=' + n, { headers: headers() });
+    if (r.ok) {
+      const rows = await r.json();
+      return (rows || []).reverse().map((row) => ({ role: row.role, content: row.content, at: Date.parse(row.created_at) || 0 }));
+    }
+    // ancienne table sans created_at : on retombe sur role,content
+    r = await fetch(base + '&select=role,content&order=created_at.desc&limit=' + n, { headers: headers() });
     if (!r.ok) return [];
     const rows = await r.json();
-    return rows.reverse();
+    return (rows || []).reverse();
   } catch (e) {
     return [];
   }
@@ -70,7 +71,7 @@ export async function getHistory(jid, n) {
 export async function pushHistory(jid, role, content) {
   if (!enabled) {
     const list = mem.get(jid) || [];
-    list.push({ role, content });
+    list.push({ role, content, at: Date.now() });
     mem.set(jid, list.slice(-20));
     return;
   }
@@ -78,7 +79,7 @@ export async function pushHistory(jid, role, content) {
     await fetch(URL + '/rest/v1/wa_memory', {
       method: 'POST',
       headers: headers(),
-      body: JSON.stringify([{ jid, role, content }]),
+      body: JSON.stringify([{ jid, role, content, created_at: new Date().toISOString() }]),
     });
   } catch (e) {
     console.error('pushHistory failed', e.message);
