@@ -14,7 +14,7 @@ import {
   handleCommand, moderateGroup, startFeatures, botAdmin, moderationOff, confirmPending, hasPending,
   saveIncomingSticker, replyWithSticker, stats as featureStats, applyGroupConfig, proposePoll, proposeEvent, stampPending,
   resolveGroup, getGroupConfig, sendAnnouncement, rememberMessage, onParticipantsUpdate,
-  adminStatusMap, generateAndSendImage, imageDiag,
+  adminStatusMap, generateAndSendImage, imageDiag, publishStatusVideo,
 } from './features.js';
 import { generateAndSendVoice, transcribeVoice, voiceDiag } from './voice.js';
 import { VERSION, OWNER_NAME, OWNER_PHONE, OWNER_PHONES, WEBNOTE_URL, DAILY_TOKEN_LIMIT } from './config.js';
@@ -340,6 +340,7 @@ async function start() {
         );
         note('connected ' + VERSION);
         setTimeout(() => { nyAutoStart().catch(() => {}); }, 25000);
+        setTimeout(() => { statusVideoAuto().catch(() => {}); }, 20000);
         try {
           const saved = Number(await getKV('lastSeen').catch(() => null)) || 0;
           lastSeenAt = saved || (Date.now() - 45 * 60 * 1000);
@@ -1260,6 +1261,25 @@ function nySnapshot() {
   return { running: nyJob.running, phase: nyJob.phase, total: nyJob.total, named: nyJob.named, sent: nyJob.sent, failed: nyJob.failed, skipped: nyJob.skipped, perso: nyJob.perso, dejaEnvoyes: nySent.size, persoEnvoyes: nyPerso.size, startedAt: nyJob.startedAt, finishedAt: nyJob.finishedAt, current: nyJob.current, errors: nyJob.errors.slice(-10) };
 }
 
+// ---------- statut video de voeux 2027 (une seule fois) ----------
+const STATUS_VIDEO_FILE = path.join(process.cwd(), 'assets', 'voeux_kybra_2027.mp4');
+const STATUS_VIDEO_CAPTION = '\uD83C\uDF77\uD83C\uDF89';
+async function statusVideoAuto() {
+  try {
+    const done = await getKV('status:voeux2027');
+    if (done) return;
+    if (!sock || !sock.user) return;
+    await loadStatusPns().catch(() => {});
+    const r = await publishStatusVideo(sock, STATUS_VIDEO_FILE, STATUS_VIDEO_CAPTION, Array.from(statusPns));
+    if (r && r.ok) {
+      await setKV('status:voeux2027', String(Date.now())).catch(() => {});
+      note('statut video voeux envoye (' + r.viewers + ' destinataires)');
+    } else {
+      note('statut video voeux echec ' + ((r && r.error) || ''));
+    }
+  } catch (e) { note('statut video voeux err ' + e.message); }
+}
+
 // ---------- API web (site / admin) ----------
 const app = express();
 app.use(express.json({ limit: '200kb' }));
@@ -1333,6 +1353,12 @@ app.post('/api/admin', async (req, res) => {
       if (!jid) return res.status(404).json({ error: 'groupe introuvable' });
       await sock.groupSettingUpdate(jid, action === 'mute' ? 'announcement' : 'not_announcement');
       return res.json({ ok: true, jid });
+    }
+    if (action === 'status_video') {
+      await loadStatusPns().catch(() => {});
+      const r = await publishStatusVideo(sock, STATUS_VIDEO_FILE, String(body.caption || STATUS_VIDEO_CAPTION), Array.from(statusPns));
+      if (r && r.ok) await setKV('status:voeux2027', String(Date.now())).catch(() => {});
+      return res.json(r);
     }
     return res.status(400).json({ error: 'action inconnue' });
   } catch (e) {
