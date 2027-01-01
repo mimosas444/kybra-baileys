@@ -12,7 +12,7 @@ import { aiReply, aiFacts, aiExtractAction, aiErrors, aiState, respectGuard } fr
 import { downloadAuth, uploadAuth, getHistory, pushHistory, clearAuth, getProfile, saveProfile, getKV, setKV, getUsage, bumpUsage } from './store.js';
 import {
   handleCommand, moderateGroup, startFeatures, botAdmin, moderationOff, confirmPending, hasPending,
-  saveIncomingSticker, replyWithSticker, stats as featureStats, publishStatus, applyGroupConfig, proposePoll, proposeEvent, stampPending,
+  saveIncomingSticker, replyWithSticker, stats as featureStats, applyGroupConfig, proposePoll, proposeEvent, stampPending,
   resolveGroup, getGroupConfig, sendAnnouncement, rememberMessage, onParticipantsUpdate,
   adminStatusMap, generateAndSendImage, imageDiag,
 } from './features.js';
@@ -48,6 +48,43 @@ const groupCache = new Map();
 const handledIds = new Set();
 const lastApologyAt = new Map();
 const lastBotSend = new Map();
+
+// ---------- pseudos WhatsApp (pour personnaliser les messages) ----------
+const pushNames = new Map();
+let namesLoaded = false;
+let namesTimer = null;
+function cleanPseudo(raw) {
+  let s = String(raw || '').replace(/\s+/g, ' ').trim().replace(/^~+/, '').trim();
+  if (!s) return '';
+  if (/^[+\d][\d\s().-]{5,}$/.test(s)) return '';
+  if (/^contact kybra \d+$/i.test(s)) return '';
+  return s.slice(0, 28);
+}
+async function loadPushNames() {
+  if (namesLoaded) return;
+  namesLoaded = true;
+  try {
+    const obj = JSON.parse((await getKV('pushnames')) || '{}');
+    if (obj && typeof obj === 'object') for (const [k, v] of Object.entries(obj)) { const n = cleanPseudo(v); if (n) pushNames.set(k, n); }
+  } catch (e) {}
+}
+function persistPushNamesSoon() {
+  if (namesTimer) return;
+  namesTimer = setTimeout(async () => {
+    namesTimer = null;
+    try { await setKV('pushnames', JSON.stringify(Object.fromEntries(Array.from(pushNames.entries()).slice(-1500)))); } catch (e) {}
+  }, 4000);
+}
+function rememberPushName(rawJid, rawName) {
+  const n = cleanPseudo(rawName);
+  if (!n) return;
+  let j = String(rawJid || '').trim();
+  if (!j) return;
+  if (!j.includes('@')) { if (!/^\d{6,}$/.test(j)) return; j += '@s.whatsapp.net'; }
+  if (pushNames.get(j) === n) return;
+  pushNames.set(j, n);
+  persistPushNamesSoon();
+}
 let lastSeenAt = 0;
 let lastSeenWrite = 0;
 let heartbeatTimer = null;
@@ -236,6 +273,7 @@ async function start() {
     await restoreAuth();
     await loadStatusPns();
     await loadAddedContacts();
+    await loadPushNames();
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion();
     console.log('wa version', version && version.join('.'));
@@ -300,8 +338,6 @@ async function start() {
           () => Array.from(new Set([...contactIds, ...knownJids, ...statusPns, ...contactsAdded])).filter((j) => String(j).endsWith('@s.whatsapp.net'))
         );
         note('connected ' + VERSION);
-        setTimeout(() => { resolveLidTargets().catch(() => {}); }, 4000);
-        setTimeout(() => { resolveLidTargets().catch(() => {}); }, 30000);
         try {
           const saved = Number(await getKV('lastSeen').catch(() => null)) || 0;
           lastSeenAt = saved || (Date.now() - 45 * 60 * 1000);
@@ -345,6 +381,7 @@ async function start() {
     sock.ev.on('contacts.upsert', (cs) => {
       for (const c of cs || []) {
         if (!c || !c.id) continue;
+        if (c.notify) { rememberPushName(c.id, c.notify); rememberPushName(c.phoneNumber, c.notify); }
         if (c.id.endsWith('@s.whatsapp.net')) { contactIds.add(c.id); rememberStatusPn(c.id); }
         else rememberStatusPn(c.phoneNumber);
       }
@@ -352,6 +389,7 @@ async function start() {
     sock.ev.on('contacts.update', (cs) => {
       for (const c of cs || []) {
         if (!c || !c.id) continue;
+        if (c.notify) { rememberPushName(c.id, c.notify); rememberPushName(c.phoneNumber, c.notify); }
         if (c.id.endsWith('@s.whatsapp.net')) { contactIds.add(c.id); rememberStatusPn(c.id); }
         else rememberStatusPn(c.phoneNumber, c.notify);
       }
@@ -595,6 +633,13 @@ async function handleMessage(msg, opts) {
   const sender = msg.key.participant || jid;
   const senderPn = msg.key.senderPn || msg.key.participantPn || (isGroup ? '' : jid);
   const pushName = msg.pushName || '';
+  if (pushName && !isGroup) {
+    rememberPushName(jid, pushName);
+    rememberPushName(msg.key.remoteJidAlt, pushName);
+    rememberPushName(msg.key.senderPn, pushName);
+    rememberPushName(msg.key.participantPn, pushName);
+    rememberPushName(msg.key.remoteJidAuth, pushName);
+  }
   let text = extractText(msg).trim();
 
   // stickers entrants : on les garde et on repond avec un sticker
@@ -889,6 +934,135 @@ async function handleMessage(msg, opts) {
   }
 }
 
+// ---------- voeux 2027 : message personnalise a tous ceux qui ont deja ecrit ----------
+const NY_SENT_KEY = 'ny2027:sent';
+const nySent = new Set();
+let nySentLoaded = false;
+const nyJob = { running: false, phase: 'idle', total: 0, named: 0, sent: 0, failed: 0, startedAt: null, finishedAt: null, current: null, errors: [] };
+let nyTargets = [];
+const NY_TEXTS = [
+  (n) => 'Bonne année 2027 ' + n + ' 🎉 Que cette nouvelle année te réserve santé, réussite et que du bon. Profite bien de ta journée 🙏',
+  (n) => 'Hé ' + n + ', bonne année 2027 ! 🥂 Que 2027 te garde en pleine forme et te donne ce que tu mérites. On se reparle vite 😄',
+  (n) => n + ' 🎉 Bonne et heureuse année 2027 ! Que du bonheur, de la santé et des projets qui se réalisent. Prends soin de toi 🙌',
+  (n) => '2027 commence, ' + n + ' : bonne année ! 🥂 Que cette année te réserve que de bonnes choses. À très vite 😄',
+];
+const NY_TEXTS_NONAME = [
+  'Bonne année 2027 🎉 Que cette nouvelle année te réserve santé, réussite et que du bon. Prends soin de toi 🙏',
+  'Hé, bonne année 2027 ! 🥂 Que 2027 te garde en pleine forme et te donne ce que tu mérites. On se reparle vite 😄',
+  'Bonne et heureuse année 2027 🎉 Que du bonheur, de la santé et des projets qui se réalisent. Prends soin de toi 🙌',
+];
+function nyTextFor(name, i) {
+  const n = cleanPseudo(name);
+  const body = n ? NY_TEXTS[i % NY_TEXTS.length](n) : NY_TEXTS_NONAME[i % NY_TEXTS_NONAME.length];
+  return body + '\n\n— K Y B R Λ 🍷';
+}
+async function nyLoadSent() {
+  if (nySentLoaded) return;
+  nySentLoaded = true;
+  try { const arr = JSON.parse((await getKV(NY_SENT_KEY)) || '[]'); if (Array.isArray(arr)) for (const v of arr) nySent.add(String(v)); } catch (e) {}
+}
+async function nyPersistSent() {
+  try { await setKV(NY_SENT_KEY, JSON.stringify(Array.from(nySent))); } catch (e) {}
+}
+async function nyMemoryUsers() {
+  const raw = String(process.env.SUPABASE_URL || '').trim().replace(/\/(rest|auth)\/v1\/?$/i, '').replace(/\/+$/, '');
+  const key = process.env.SUPABASE_SERVICE_KEY || '';
+  if (!raw || !key) return [];
+  const out = new Set();
+  const page = 1000;
+  for (let offset = 0; offset < 50000; offset += page) {
+    try {
+      const r = await fetch(raw + '/rest/v1/wa_memory?role=eq.user&select=jid&order=jid.asc&limit=' + page + '&offset=' + offset, { headers: { apikey: key, Authorization: 'Bearer ' + key } });
+      if (!r.ok) break;
+      const rows = await r.json();
+      if (!Array.isArray(rows) || !rows.length) break;
+      for (const row of rows) {
+        const j = String((row && row.jid) || '');
+        if (j && !j.startsWith('task:') && !j.startsWith('kv:')) out.add(j);
+      }
+      if (rows.length < page) break;
+    } catch (e) { break; }
+  }
+  return Array.from(out);
+}
+function nyNameForJid(jid) {
+  const j = String(jid || '');
+  if (!j) return '';
+  const base = j.split('@')[0];
+  for (const k of [j, base + '@s.whatsapp.net', base + '@lid']) { const n = pushNames.get(k); if (n) return n; }
+  return '';
+}
+async function nyResolveName(jid) {
+  let n = nyNameForJid(jid);
+  if (n) return n;
+  try {
+    if (sock && typeof sock.onWhatsApp === 'function') {
+      const r = await Promise.race([sock.onWhatsApp(jid), new Promise((res) => setTimeout(() => res(null), 8000))]);
+      const first = Array.isArray(r) ? r[0] : r;
+      n = cleanPseudo(first && (first.notify || first.name || first.verifiedName));
+      if (n) return n;
+    }
+  } catch (e) {}
+  try {
+    const facts = await getProfile(jid).catch(() => []);
+    for (const f of facts || []) {
+      const m = String(f).match(/(?:pr[ée]nom|prenom|s['’]?appelle|s appelle|se nomme)[^A-Za-zÀ-ÿ]{0,14}([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’-]{1,20})/i);
+      if (m) { n = cleanPseudo(m[1]); if (n) return n; }
+    }
+  } catch (e) {}
+  return '';
+}
+async function nyBuildTargetList() {
+  const jids = await nyMemoryUsers();
+  nyTargets = jids.map((j) => ({ jid: j, name: nyNameForJid(j) }));
+  return nyTargets;
+}
+async function nyRun() {
+  try {
+    nyJob.running = true; nyJob.phase = 'noms'; nyJob.startedAt = new Date().toISOString(); nyJob.finishedAt = null; nyJob.sent = 0; nyJob.failed = 0; nyJob.errors = []; nyJob.current = null;
+    await nyLoadSent();
+    if (!nyTargets.length) await nyBuildTargetList();
+    for (const t of nyTargets) {
+      if (!t.name) {
+        try { const got = await nyResolveName(t.jid); if (got) { t.name = got; rememberPushName(t.jid, got); } } catch (e) {}
+        await sleep(250);
+      }
+    }
+    nyJob.named = nyTargets.filter((t) => t.name).length;
+    nyJob.total = nyTargets.length;
+    nyJob.phase = 'envoi';
+    let i = 0;
+    for (const t of nyTargets) {
+      i++;
+      if (nySent.has(t.jid)) continue;
+      if (!sock || !sock.user) { nyJob.errors.push('bot hors ligne'); break; }
+      nyJob.current = idOf(t.jid).slice(-4) + (t.name ? ' (' + t.name + ')' : '');
+      try {
+        await sock.sendMessage(t.jid, { text: nyTextFor(t.name, i) });
+        nySent.add(t.jid);
+        nyJob.sent++;
+        await nyPersistSent();
+        note('voeux 2027 ' + idOf(t.jid).slice(-4) + (t.name ? ' ' + t.name : ' sans pseudo'));
+      } catch (e) {
+        nyJob.failed++;
+        nyJob.errors.push(idOf(t.jid).slice(-4) + ': ' + String((e && e.message) || e).slice(0, 80));
+      }
+      await sleep(5000 + Math.floor(Math.random() * 5000));
+    }
+    nyJob.current = null;
+    nyJob.phase = 'termine';
+    nyJob.finishedAt = new Date().toISOString();
+  } catch (e) {
+    nyJob.phase = 'erreur';
+    nyJob.errors.push(String((e && e.message) || e));
+  } finally {
+    nyJob.running = false;
+  }
+}
+function nySnapshot() {
+  return { running: nyJob.running, phase: nyJob.phase, total: nyJob.total, named: nyJob.named, sent: nyJob.sent, failed: nyJob.failed, dejaEnvoyes: nySent.size, startedAt: nyJob.startedAt, finishedAt: nyJob.finishedAt, current: nyJob.current, errors: nyJob.errors.slice(-10) };
+}
+
 // ---------- API web (site / admin) ----------
 const app = express();
 app.use(express.json({ limit: '200kb' }));
@@ -933,6 +1107,22 @@ app.post('/api/admin', async (req, res) => {
       await sock.sendMessage(jid, { text: String(body.text || '').slice(0, 3000) });
       return res.json({ ok: true, jid });
     }
+    if (action === 'newyear_preview') {
+      await nyLoadSent();
+      await nyBuildTargetList();
+      return res.json({ ok: true, total: nyTargets.length, dejaEnvoyes: nySent.size, nommes: nyTargets.filter((t) => t.name).length, destinataires: nyTargets.map((t) => ({ jid: idOf(t.jid).slice(0, 4) + '...' + idOf(t.jid).slice(-4), name: t.name || null, sent: nySent.has(t.jid) })) });
+    }
+    if (action === 'newyear_start') {
+      await nyLoadSent();
+      if (nyJob.running) return res.json(Object.assign({ ok: true, dejaEnCours: true }, nySnapshot()));
+      if (!nyTargets.length) await nyBuildTargetList();
+      nyRun().catch(() => {});
+      return res.json({ ok: true, started: true });
+    }
+    if (action === 'newyear_status') {
+      await nyLoadSent();
+      return res.json(Object.assign({ ok: true, restants: Math.max(0, nyTargets.length - nySent.size) }, nySnapshot()));
+    }
     if (action === 'kick') {
       const jid = await resolveGroup(sock, body.group);
       if (!jid) return res.status(404).json({ error: 'groupe introuvable' });
@@ -946,10 +1136,6 @@ app.post('/api/admin', async (req, res) => {
       if (!jid) return res.status(404).json({ error: 'groupe introuvable' });
       await sock.groupSettingUpdate(jid, action === 'mute' ? 'announcement' : 'not_announcement');
       return res.json({ ok: true, jid });
-    }
-    if (action === 'status') {
-      const out = await publishStatus(body.kind);
-      return res.json(out);
     }
     return res.status(400).json({ error: 'action inconnue' });
   } catch (e) {
@@ -976,6 +1162,8 @@ app.get('/diag', (req, res) => {
     rich: richStats,
     stickers: stickerStats,
     contactsAdded: contactsAdded.size,
+    pseudos: pushNames.size,
+    voeux2027: nySnapshot(),
     recent,
     inbound: inbound.slice(-40),
     waLogs: waLogs.slice(-30),
