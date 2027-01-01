@@ -809,18 +809,31 @@ export async function publishStatusVideo(sock, filePath, caption, jidList) {
     const viewers = Array.from(new Set((jidList || []).filter((j) => /^\d{6,}@s\.whatsapp\.net$/.test(String(j)))));
     const cap = String(caption || '').slice(0, 120);
     const opts = { statusJidList: viewers, backgroundColor: '#000000', font: 0 };
+    const race = (p) => Promise.race([
+      p,
+      new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('delai envoi statut depasse (statut probablement publie)'), { code: 'STATUS_TIMEOUT' })), 25000)),
+    ]);
+    const noteSent = (pending) => {
+      stats.statuses++;
+      stats.statusAt = new Date().toISOString();
+      stats.statusStage = pending ? 'envoye-sans-accuse' : 'video';
+      stats.statusError = null;
+    };
     let msg = null;
     let firstErr = '';
     try {
-      msg = await sock.sendMessage('status@broadcast', { video: buf, mimetype: 'video/mp4', caption: cap }, opts);
+      msg = await race(sock.sendMessage('status@broadcast', { video: buf, mimetype: 'video/mp4', caption: cap }, opts));
     } catch (e1) {
       firstErr = (e1 && e1.message) || String(e1);
-      msg = await sock.sendMessage('status@broadcast', { video: { url: filePath }, mimetype: 'video/mp4', caption: cap }, opts);
+      if (e1 && e1.code === 'STATUS_TIMEOUT') { noteSent(true); return { ok: true, pending: true, viewers: viewers.length, size: buf.length }; }
+      try {
+        msg = await race(sock.sendMessage('status@broadcast', { video: { url: filePath }, mimetype: 'video/mp4', caption: cap }, opts));
+      } catch (e2) {
+        if (e2 && e2.code === 'STATUS_TIMEOUT') { noteSent(true); return { ok: true, pending: true, viewers: viewers.length, size: buf.length, firstErr: firstErr || undefined }; }
+        throw e2;
+      }
     }
-    stats.statuses++;
-    stats.statusAt = new Date().toISOString();
-    stats.statusStage = 'video';
-    stats.statusError = null;
+    noteSent(false);
     return { ok: true, id: (msg && msg.key && msg.key.id) || null, viewers: viewers.length, size: buf.length, firstErr: firstErr || undefined };
   } catch (e) {
     stats.statusError = (e && e.message) || String(e);
