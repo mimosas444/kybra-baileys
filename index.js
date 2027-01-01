@@ -1263,11 +1263,14 @@ function nySnapshot() {
 
 // ---------- statut video de voeux 2027 (une seule fois) ----------
 const STATUS_VIDEO_FILE = path.join(process.cwd(), 'assets', 'voeux_kybra_2027.mp4');
+// Le statut video a ete publie le 1er janvier 2027 et vu par l utilisateur : on ne le repostera pas.
+const STATUS_VIDEO_ALREADY_SENT = true;
 const STATUS_VIDEO_CAPTION = '\uD83C\uDF77\uD83C\uDF89';
 async function statusVideoAuto() {
   try {
     const done = await getKV('status:voeux2027');
     if (done) return;
+    if (STATUS_VIDEO_ALREADY_SENT) { await setKV('status:voeux2027', 'envoye-2027-01-01').catch(() => {}); return; }
     if (!sock || !sock.user) return;
     await loadStatusPns().catch(() => {});
     const r = await publishStatusVideo(sock, STATUS_VIDEO_FILE, STATUS_VIDEO_CAPTION, Array.from(statusPns));
