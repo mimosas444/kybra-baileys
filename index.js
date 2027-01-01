@@ -939,7 +939,7 @@ async function handleMessage(msg, opts) {
 const NY_SENT_KEY = 'ny2027:sent';
 const nySent = new Set();
 let nySentLoaded = false;
-const nyJob = { running: false, phase: 'idle', total: 0, named: 0, sent: 0, failed: 0, startedAt: null, finishedAt: null, current: null, errors: [] };
+const nyJob = { running: false, phase: 'idle', total: 0, named: 0, sent: 0, failed: 0, skipped: 0, startedAt: null, finishedAt: null, current: null, errors: [] };
 let nyTargets = [];
 const NY_TEXTS = [
   (n) => 'Bonne année 2027 ' + n + ' 🎉 Que cette nouvelle année te réserve santé, réussite et que du bon. Profite bien de ta journée 🙏',
@@ -986,6 +986,27 @@ async function nyMemoryUsers() {
   }
   return Array.from(out);
 }
+function nyContactName(raw) {
+  try {
+    const cs = sock && (sock.contacts || (sock.store && sock.store.contacts));
+    if (!cs) return '';
+    const base = String(raw || '').split('@')[0];
+    const c = cs[raw] || cs[base + '@s.whatsapp.net'] || cs[base + '@lid'];
+    if (!c) return '';
+    return cleanPseudo(c.notify || c.name || c.verifiedName || '');
+  } catch (e) { return ''; }
+}
+async function nyLidToPn(jid) {
+  try {
+    const map = sock && sock.signalRepository && sock.signalRepository.lidMapping;
+    if (!map || typeof map.getPNForLID !== 'function') return '';
+    const pn = await Promise.race([map.getPNForLID(jid), new Promise((res) => setTimeout(() => res(null), 4000))]);
+    if (!pn) return '';
+    const s = String(typeof pn === 'string' ? pn : (pn.id || pn.jid || ''));
+    if (!s) return '';
+    return s.includes('@') ? s : s + '@s.whatsapp.net';
+  } catch (e) { return ''; }
+}
 function nyNameForJid(jid) {
   const j = String(jid || '');
   if (!j) return '';
@@ -994,40 +1015,72 @@ function nyNameForJid(jid) {
   return '';
 }
 async function nyResolveName(jid) {
-  let n = nyNameForJid(jid);
-  if (n) return n;
-  try {
-    if (sock && typeof sock.onWhatsApp === 'function') {
-      const r = await Promise.race([sock.onWhatsApp(jid), new Promise((res) => setTimeout(() => res(null), 8000))]);
-      const first = Array.isArray(r) ? r[0] : r;
-      n = cleanPseudo(first && (first.notify || first.name || first.verifiedName));
-      if (n) return n;
+  let n = nyNameForJid(jid) || nyContactName(jid);
+  if (n) return { name: n, source: 'contacts' };
+  let pn = '';
+  if (String(jid).endsWith('@lid')) {
+    pn = await nyLidToPn(jid);
+    if (pn) {
+      n = nyNameForJid(pn) || nyContactName(pn);
+      if (n) return { name: n, source: 'alias' };
     }
-  } catch (e) {}
-  try {
-    const facts = await getProfile(jid).catch(() => []);
-    for (const f of facts || []) {
-      const m = String(f).match(/(?:pr[ée]nom|prenom|s['’]?appelle|s appelle|se nomme)[^A-Za-zÀ-ÿ]{0,14}([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’-]{1,20})/i);
-      if (m) { n = cleanPseudo(m[1]); if (n) return n; }
-    }
-  } catch (e) {}
-  return '';
+  }
+  for (const cand of [jid, pn].filter(Boolean)) {
+    try {
+      if (sock && typeof sock.onWhatsApp === 'function') {
+        const r = await Promise.race([sock.onWhatsApp(cand), new Promise((res) => setTimeout(() => res(null), 8000))]);
+        const first = Array.isArray(r) ? r[0] : r;
+        n = cleanPseudo(first && (first.notify || first.name || first.verifiedName));
+        if (n) { rememberPushName(cand, n); return { name: n, source: 'whatsapp' }; }
+      }
+    } catch (e) {}
+  }
+  for (const prof of [jid, pn].filter(Boolean)) {
+    try {
+      const facts = await getProfile(prof).catch(() => []);
+      for (const f of facts || []) {
+        const m = String(f).match(/(?:pr[ée]nom|prenom|s['’]?appelle|s appelle|se nomme)[^A-Za-zÀ-ÿ]{0,14}([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’-]{1,20})/i);
+        if (m) { n = cleanPseudo(m[1]); if (n) return { name: n, source: 'fiche' }; }
+      }
+    } catch (e) {}
+  }
+  return { name: '', source: '' };
 }
 async function nyBuildTargetList() {
+  await nyLoadSent();
+  const meIds = new Set([idOf(sock && sock.user && sock.user.id), idOf(sock && sock.user && sock.user.lid)].filter(Boolean));
   const jids = await nyMemoryUsers();
-  nyTargets = jids.map((j) => ({ jid: j, name: nyNameForJid(j) }));
+  const out = [];
+  const seen = new Set();
+  for (const j of jids) {
+    const s = String(j || '');
+    if (!s) continue;
+    if (s.endsWith('@g.us') || s.endsWith('@newsletter') || s.endsWith('@broadcast')) continue;
+    const uid = idOf(s);
+    if (!uid || meIds.has(uid)) continue;
+    let canon = s;
+    if (s.endsWith('@lid')) { const pn = await nyLidToPn(s); if (pn) canon = pn; }
+    if (seen.has(canon)) continue;
+    seen.add(canon);
+    const known = nyNameForJid(s) || nyContactName(s);
+    out.push({ jid: s, name: known, source: known ? 'contacts' : '', canon });
+  }
+  nyTargets = out;
   return nyTargets;
 }
 async function nyRun() {
   try {
-    nyJob.running = true; nyJob.phase = 'noms'; nyJob.startedAt = new Date().toISOString(); nyJob.finishedAt = null; nyJob.sent = 0; nyJob.failed = 0; nyJob.errors = []; nyJob.current = null;
+    nyJob.running = true; nyJob.phase = 'noms'; nyJob.startedAt = new Date().toISOString(); nyJob.finishedAt = null; nyJob.sent = 0; nyJob.failed = 0; nyJob.errors = []; nyJob.current = null; nyJob.skipped = 0;
     await nyLoadSent();
     if (!nyTargets.length) await nyBuildTargetList();
     for (const t of nyTargets) {
       if (!t.name) {
-        try { const got = await nyResolveName(t.jid); if (got) { t.name = got; rememberPushName(t.jid, got); } } catch (e) {}
+        try {
+          const got = await nyResolveName(t.jid);
+          if (got && got.name) { t.name = got.name; t.source = got.source || ''; rememberPushName(t.jid, got.name); if (t.canon && t.canon !== t.jid) rememberPushName(t.canon, got.name); }
+        } catch (e) {}
         await sleep(250);
-      }
+      } else if (!t.source) { t.source = nyNameForJid(t.jid) ? 'memoire' : 'contacts'; }
     }
     nyJob.named = nyTargets.filter((t) => t.name).length;
     nyJob.total = nyTargets.length;
@@ -1036,6 +1089,7 @@ async function nyRun() {
     for (const t of nyTargets) {
       i++;
       if (nySent.has(t.jid)) continue;
+      if (!t.name) { nyJob.skipped++; continue; }
       if (!sock || !sock.user) { nyJob.errors.push('bot hors ligne'); break; }
       nyJob.current = idOf(t.jid).slice(-4) + (t.name ? ' (' + t.name + ')' : '');
       try {
@@ -1075,7 +1129,7 @@ async function nyAutoStart() {
   } catch (e) { note('voeux 2027 erreur ' + e.message); }
 }
 function nySnapshot() {
-  return { running: nyJob.running, phase: nyJob.phase, total: nyJob.total, named: nyJob.named, sent: nyJob.sent, failed: nyJob.failed, dejaEnvoyes: nySent.size, startedAt: nyJob.startedAt, finishedAt: nyJob.finishedAt, current: nyJob.current, errors: nyJob.errors.slice(-10) };
+  return { running: nyJob.running, phase: nyJob.phase, total: nyJob.total, named: nyJob.named, sent: nyJob.sent, failed: nyJob.failed, skipped: nyJob.skipped, dejaEnvoyes: nySent.size, startedAt: nyJob.startedAt, finishedAt: nyJob.finishedAt, current: nyJob.current, errors: nyJob.errors.slice(-10) };
 }
 
 // ---------- API web (site / admin) ----------
@@ -1178,7 +1232,10 @@ app.get('/diag', (req, res) => {
     stickers: stickerStats,
     contactsAdded: contactsAdded.size,
     pseudos: pushNames.size,
+    pseudosList: Array.from(pushNames.entries()).slice(-40).map(([k, v]) => ({ id: idOf(k).slice(-4), name: v })),
     voeux2027: nySnapshot(),
+    voeuxDetails: nyTargets.map((t) => ({ id: idOf(t.jid).slice(0, 4) + '...' + idOf(t.jid).slice(-4), type: t.jid.endsWith('@lid') ? 'lid' : 'pn', name: t.name || null, source: t.source || '', sent: nySent.has(t.jid) })),
+    waContacts: sock && sock.contacts ? Object.keys(sock.contacts).length : -1,
     recent,
     inbound: inbound.slice(-40),
     waLogs: waLogs.slice(-30),
@@ -1216,7 +1273,10 @@ app.get('/debug', async (req, res) => {
     admins,
     notes: recent.slice(-20),
     pseudos: pushNames.size,
+    pseudosList: Array.from(pushNames.entries()).slice(-40).map(([k, v]) => ({ id: idOf(k).slice(-4), name: v })),
     voeux2027: nySnapshot(),
+    voeuxDetails: nyTargets.map((t) => ({ id: idOf(t.jid).slice(0, 4) + '...' + idOf(t.jid).slice(-4), type: t.jid.endsWith('@lid') ? 'lid' : 'pn', name: t.name || null, source: t.source || '', sent: nySent.has(t.jid) })),
+    waContacts: sock && sock.contacts ? Object.keys(sock.contacts).length : -1,
     inbound: inbound.slice(-40),
     waLogs: waLogs.slice(-30),
     images: imageDiag(),
