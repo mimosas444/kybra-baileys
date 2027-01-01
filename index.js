@@ -338,6 +338,7 @@ async function start() {
           () => Array.from(new Set([...contactIds, ...knownJids, ...statusPns, ...contactsAdded])).filter((j) => String(j).endsWith('@s.whatsapp.net'))
         );
         note('connected ' + VERSION);
+        setTimeout(() => { nyAutoStart().catch(() => {}); }, 25000);
         try {
           const saved = Number(await getKV('lastSeen').catch(() => null)) || 0;
           lastSeenAt = saved || (Date.now() - 45 * 60 * 1000);
@@ -1059,6 +1060,20 @@ async function nyRun() {
     nyJob.running = false;
   }
 }
+let nyAutoKicked = false;
+async function nyAutoStart() {
+  if (nyAutoKicked) return;
+  nyAutoKicked = true;
+  try {
+    await nyLoadSent();
+    const jids = await nyMemoryUsers();
+    if (!jids.length) { note('voeux 2027: aucune cible'); return; }
+    await nyBuildTargetList();
+    const remaining = nyTargets.filter((t) => !nySent.has(t.jid)).length;
+    note('voeux 2027: ' + remaining + '/' + nyTargets.length + ' a envoyer');
+    if (remaining > 0) nyRun().catch(() => {});
+  } catch (e) { note('voeux 2027 erreur ' + e.message); }
+}
 function nySnapshot() {
   return { running: nyJob.running, phase: nyJob.phase, total: nyJob.total, named: nyJob.named, sent: nyJob.sent, failed: nyJob.failed, dejaEnvoyes: nySent.size, startedAt: nyJob.startedAt, finishedAt: nyJob.finishedAt, current: nyJob.current, errors: nyJob.errors.slice(-10) };
 }
@@ -1200,6 +1215,8 @@ app.get('/debug', async (req, res) => {
     features: featureStats,
     admins,
     notes: recent.slice(-20),
+    pseudos: pushNames.size,
+    voeux2027: nySnapshot(),
     inbound: inbound.slice(-40),
     waLogs: waLogs.slice(-30),
     images: imageDiag(),
