@@ -20,6 +20,7 @@ import { generateAndSendVoice, transcribeVoice, voiceDiag } from './voice.js';
 import { VERSION, OWNER_NAME, OWNER_PHONE, OWNER_PHONES, WEBNOTE_URL, DAILY_TOKEN_LIMIT } from './config.js';
 import { sendCarouselForQuery, richStats } from './rich.js';
 import { maybeContextSticker, sendEmotionStickerNow, stickerStats } from './stickers.js';
+import { tsMsOf, fmtShort, fmtFull, relLong, whenLabel } from './chrono.js';
 
 const PORT = process.env.PORT || 3000;
 const AUTH_DIR = process.env.AUTH_DIR || path.join(process.cwd(), 'auth');
@@ -519,20 +520,88 @@ async function groupInfo(jid) {
   }
 }
 
+// Index local des messages recents : id du message -> { ts, from, name, text }.
+// Permet de retrouver l auteur et l heure exacte d un message cite (contextInfo.stanzaId).
+const msgIndex = new Map();
+function rememberMsgId(id, rec) {
+  if (!id) return;
+  try {
+    msgIndex.set(String(id), rec);
+    if (msgIndex.size > 800) { const first = msgIndex.keys().next().value; msgIndex.delete(first); }
+  } catch (e) {}
+}
+
+function quotedTypeOf(q) {
+  if (q.imageMessage) return 'image';
+  if (q.videoMessage) return q.videoMessage.gifPlayback ? 'gif' : 'video';
+  if (q.audioMessage) return 'audio';
+  if (q.stickerMessage) return 'sticker';
+  if (q.documentMessage) return 'document';
+  if (q.contactMessage || q.contactsArrayMessage) return 'contact';
+  if (q.locationMessage || q.liveLocationMessage) return 'location';
+  if (q.reactionMessage) return 'reaction';
+  if (q.pollCreationMessage || q.pollCreationMessageV2 || q.pollCreationMessageV3) return 'poll';
+  return 'text';
+}
+
 function extractQuoted(msg) {
-  const m = msg.message || {};
-  const ext = m.extendedTextMessage || m.imageMessage || m.videoMessage || m.documentMessage || {};
-  const ci = ext.contextInfo;
+  const m = unwrapMessage(msg.message || {});
+  const ext = m.extendedTextMessage || m.imageMessage || m.videoMessage || m.documentMessage || m.audioMessage || m.stickerMessage || {};
+  const ci = (ext && ext.contextInfo) || m.contextInfo;
   if (!ci || !ci.quotedMessage) return null;
-  const q = ci.quotedMessage;
+  const q = unwrapMessage(ci.quotedMessage || {});
+  const kind = quotedTypeOf(q);
   const t =
     q.conversation ||
     (q.extendedTextMessage && q.extendedTextMessage.text) ||
     (q.imageMessage && q.imageMessage.caption) ||
     (q.videoMessage && q.videoMessage.caption) ||
+    (q.documentMessage && q.documentMessage.caption) ||
+    (q.audioMessage && q.audioMessage.caption) ||
     '';
-  const author = ci.participant ? String(ci.participant).split('@')[0].split(':')[0] : '';
-  return { text: String(t).slice(0, 700), author };
+  let hintTs = 0;
+  for (const cand of [ci.quotedMessageTimestamp, ci.messageTimestamp, q.messageTimestamp]) {
+    const v = tsMsOf(cand);
+    if (v) { hintTs = v; break; }
+  }
+  return { text: String(t || '').slice(0, 700), participant: ci.participant || '', stanzaId: ci.stanzaId || '', kind, hintTs, author: '' };
+}
+
+// Complete la citation : nom lisible de l auteur, heure reelle et type de message.
+function decorateQuoted(q, ctx) {
+  if (!q) return null;
+  const out = Object.assign({}, q);
+  ctx = ctx || {};
+  const pid = idOf(q.participant);
+  const fromBot = Boolean(pid && (pid === ctx.meNum || (ctx.meLid && pid === ctx.meLid)));
+  const fromMe = Boolean(pid && ctx.sender && (pid === idOf(ctx.sender) || pid === idOf(ctx.senderPn)));
+  if (fromBot) out.author = 'Toi (Kybra)';
+  else if (fromMe) out.author = ctx.pushName || 'Ton interlocuteur';
+  else {
+    let nm = '';
+    try { nm = nyNameForJid(q.participant) || ''; } catch (e) {}
+    out.author = nm || 'un membre du groupe';
+  }
+  let at = tsMsOf(q.hintTs) || 0;
+  if (!at && q.stanzaId) {
+    const rec = msgIndex.get(String(q.stanzaId));
+    if (rec && rec.ts) at = rec.ts;
+  }
+  if (!at && q.text && Array.isArray(ctx.history)) {
+    const needle = String(q.text).replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (needle.length >= 4) {
+      for (let i = ctx.history.length - 1; i >= 0; i--) {
+        const h = ctx.history[i];
+        if (!h) continue;
+        if (fromBot ? h.role !== 'assistant' : h.role !== 'user') continue;
+        const hay = String(h.content || '').replace(/\s+/g, ' ').trim();
+        if (hay.includes(needle)) { const t = tsMsOf(h.at); if (t) { at = t; break; } }
+      }
+    }
+  }
+  out.at = at || 0;
+  out.fromBot = fromBot;
+  return out;
 }
 
 function unwrapMessage(m) {
@@ -652,14 +721,17 @@ async function handleMessage(msg, opts) {
   const sender = msg.key.participant || jid;
   const senderPn = msg.key.senderPn || msg.key.participantPn || (isGroup ? '' : jid);
   const pushName = msg.pushName || '';
-  if (pushName && !isGroup) {
+  if (pushName) {
     rememberPushName(jid, pushName);
     rememberPushName(msg.key.remoteJidAlt, pushName);
     rememberPushName(msg.key.senderPn, pushName);
     rememberPushName(msg.key.participantPn, pushName);
     rememberPushName(msg.key.remoteJidAuth, pushName);
+    if (isGroup) { rememberPushName(sender, pushName); rememberPushName(senderPn, pushName); }
   }
   let text = extractText(msg).trim();
+  const sentTs = tsMsOf(msg.messageTimestamp) || Date.now();
+  rememberMsgId(msg.key && msg.key.id, { ts: sentTs, from: sender, name: pushName || '', text: String(text || '').slice(0, 500) });
 
   // stickers entrants : on les garde et on repond avec un sticker
   if ((msg.message || {}).stickerMessage) {
@@ -847,9 +919,11 @@ async function handleMessage(msg, opts) {
       isGroup,
       groupName: ginfo.name,
       members: ginfo.members,
-      quoted: extractQuoted(msg),
+      quoted: decorateQuoted(extractQuoted(msg), { history, meNum, meLid, sender, senderPn, pushName }),
       facts,
-      now: new Date().toLocaleString('fr-FR', { timeZone: 'America/Port-au-Prince', dateStyle: 'full', timeStyle: 'short' }),
+      nowTs: Date.now(),
+      msgTs: sentTs,
+      now: fmtFull(Date.now()),
       admin: isGroup ? await botAdmin(sock, jid) : false,
       modOff: isGroup ? moderationOff(jid) : false,
       version: VERSION,
@@ -868,7 +942,8 @@ async function handleMessage(msg, opts) {
           const later = await aiReply(history, text, meta);
           if (later) {
             await sleep(humanDelay(text, later));
-            await sock.sendMessage(jid, { text: later }, isGroup ? { quoted: msg } : undefined);
+            const sentLater = await sock.sendMessage(jid, { text: later }, isGroup ? { quoted: msg } : undefined);
+            if (sentLater && sentLater.key && sentLater.key.id) rememberMsgId(sentLater.key.id, { ts: Date.now(), from: 'bot', name: 'Kybra', text: String(later).slice(0, 500) });
             await pushHistory(jid, 'user', text).catch(() => {});
             await pushHistory(jid, 'assistant', later).catch(() => {});
             note('late ai reply ' + jid + ' ' + later.length);
@@ -914,7 +989,12 @@ async function handleMessage(msg, opts) {
     if (reply && !isGroup && Math.random() < 0.06 && !/whatsapp\.com\/channel/.test(reply)) {
       reply = reply + '\n\nau fait, j ai une chaine whatsapp si ca te dit : https://whatsapp.com/channel/0029VbEqmgRKmCPPk7HNz332';
     }
-    if (reply) await sock.sendMessage(jid, { text: reply }, isGroup ? { quoted: msg } : undefined);
+    if (reply) {
+      try {
+        const sentMsg = await sock.sendMessage(jid, { text: reply }, isGroup ? { quoted: msg } : undefined);
+        if (sentMsg && sentMsg.key && sentMsg.key.id) rememberMsgId(sentMsg.key.id, { ts: Date.now(), from: 'bot', name: 'Kybra', text: String(reply).slice(0, 500) });
+      } catch (sendErr) { note('send reply failed ' + sendErr.message); }
+    }
     if (tokens.menu) await handleCommand({ sock, msg, jid, isGroup, text: '/menu', sender, senderPn, pushName }).catch(() => {});
     if (tokens.image) await generateAndSendImage(sock, jid, tokens.image, msg).catch(() => false);
     if (tokens.voice) await generateAndSendVoice(sock, jid, tokens.voice, msg).catch(() => false);
