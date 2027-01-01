@@ -1,5 +1,5 @@
 // Identite, chaine, version et catalogue de commandes partages par Kybra.
-export const VERSION = process.env.KYBRA_VERSION || '1.7.10';
+export const VERSION = process.env.KYBRA_VERSION || '1.7.11';
 
 // Quotas quotidiens par utilisateur (remis a zero chaque jour, heure Haiti)
 export const DAILY_IMAGE_LIMIT = Number(process.env.DAILY_IMAGE_LIMIT || 10);
@@ -35,7 +35,6 @@ export const MENU_TEXT = [
   '*⚡ CE QUE JE FAIS TOUT SEULE*',
   '› je supprime les insultes, le spam et les liens',
   '› j accueille les nouveaux membres',
-  '› je publie un statut chaque jour',
   '',
   '*📌 BASE*',
   '• `/menu` — cette liste',
@@ -143,9 +142,9 @@ const ANNOUNCE_SECTIONS = [
     "Vidéos YouTube avec bouton Regarder.",
     "Nouvelle commande : /carousel",
   ] },
-  { n: "04", title: "CONTACTS & STATUS", items: [
+  { n: "04", title: "CONTACTS", items: [
     "Ajout automatique des personnes qui écrivent à Kybra.",
-    "Statuts quotidiens mieux distribués.",
+    "Statuts automatiques retirés pour économiser la connexion.",
   ] },
   { n: "05", title: "AI CORE", items: [
     "Modèles IA en secours si l'un est épuisé.",
@@ -183,7 +182,6 @@ export const CAPABILITIES = [
   '- purger tous les messages contenant un mot cle (/purge mot) ;',
   '- creer de vrais sondages, des listes et des evenements (/sondage, /liste, /event), avec un apercu valide avant publication ;',
   '- accueillir les nouveaux membres, mentionner tout le groupe (/tagall), resumer la conversation (/resume) ;',
-  '- publier un statut par jour (oeuvre d art ou pensee), sans commande ;',
   '- envoyer des stickers adaptes au ton (rire, pleure, coeur, ok, wow...) et repondre aux stickers recus ;',
   '- gerer ta chaine WhatsApp ;',
   '- envoyer un carrousel de cartes avec images et bouton Regarder (videos, sites, /carousel) ;',
