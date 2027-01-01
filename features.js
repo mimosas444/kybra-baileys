@@ -799,59 +799,7 @@ export async function replyWithSticker(sock, jid, own) {
   }
 }
 
-// ---------- statuts ----------
-export async function publishStatus(kind) {
-  const sock = getSock();
-  if (!sock || !sock.user) return { ok: false, error: 'bot hors ligne' };
-  const targets = (getTargets() || []).slice(0, 500);
-  if (!targets.length) return { ok: false, error: 'aucun contact connu' };
-  stats.statusAt = new Date().toISOString();
-  stats.statusStage = 'cibles:' + targets.length;
-  const k = kind === 'art' || kind === 'humain' ? kind : Math.random() < 0.5 ? 'art' : 'humain';
-
-  if (k === 'art') {
-    try {
-      const page = 1 + Math.floor(Math.random() * 60);
-      const r = await fetch('https://api.artic.edu/api/v1/artworks/search?q=painting&fields=title,artist_display,image_id,date_display&limit=1&page=' + page);
-      if (r.ok) {
-        const j = await r.json();
-        const d = j.data && j.data[0];
-        if (d && d.image_id) {
-          const url = 'https://www.artic.edu/iiif/2/' + d.image_id + '/full/1080,/0/default.jpg';
-          const artist = String(d.artist_display || '').split('\n')[0].trim();
-          const caption = [
-            '🎨 ' + (d.title || 'Oeuvre du jour'),
-            artist + (d.date_display ? ' · ' + d.date_display : ''),
-            '',
-            '_Un peu de beau dans le fil._',
-          ].join('\n');
-          stats.statusStage = 'envoi-art';
-          await Promise.race([sock.sendMessage('status@broadcast', { image: { url }, caption }, { statusJidList: targets }), new Promise((_, rej) => setTimeout(() => rej(new Error('delai envoi statut depasse')), 20000))]);
-          stats.statuses++;
-          stats.statusStage = 'envoye-art';
-          return { ok: true, kind: k };
-        }
-      }
-    } catch (e) {}
-  }
-
-  stats.statusStage = 'generation';
-  let text = null;
-  try {
-    text = await generate([], [
-      'Ecris un statut WhatsApp tres court (2 phrases max) sur les humains : drole, vrai, un peu philosophique, jamais moralisateur.',
-      'Ton chill, comme un pote, en francais. Pas de hashtag, pas de guillemets, pas de signature, pas plus d un emoji.',
-    ].join(' '));
-  } catch (e) {}
-  if (!text) {
-    text = 'Les humains passent leur vie a verifier que les autres vont bien, en oubliant de repondre a leur propre message.';
-  }
-  stats.statusStage = 'envoi';
-  await Promise.race([sock.sendMessage('status@broadcast', { text: String(text).slice(0, 700) }, { statusJidList: targets }), new Promise((_, rej) => setTimeout(() => rej(new Error('delai envoi statut depasse')), 20000))]);
-  stats.statuses++;
-  stats.statusStage = 'envoye';
-  return { ok: true, kind: 'humain' };
-}
+// ---------- statuts : publication retiree (economie de bande passante) ----------
 
 // ---------- historique, purge, sondages natifs, listes, images, accueil ----------
 export function rememberMessage(jid, msg, text, sender) {
@@ -1838,21 +1786,6 @@ async function channelTick() {
   } catch (e) {}
 }
 
-async function dailyTick() {
-  const p = parts(new Date());
-  if (p.h < 10 || p.h > 22) return;
-  const key = 'status-' + new Date(Date.now() - TZ_OFFSET_H * 3600 * 1000).toISOString().slice(0, 10);
-  if (tasks.some((t) => t.id === key)) return;
-  const sock = getSock();
-  if (!sock || !sock.user) return;
-  const res = await publishStatus('auto').catch((e) => ({ ok: false, error: e && e.message }));
-  if (!res || !res.ok) { stats.statusError = (res && res.error) || 'echec'; return; }
-  stats.statusError = null;
-  const marker = { id: key, kind: 'marker', jid: 'status@broadcast', text: res.kind || '', at: new Date().toISOString() };
-  await saveTask(marker);
-  tasks.push(marker);
-}
-
 let started = false;
 export function startFeatures(sockGetter, generator, targetsGetter) {
   getSock = sockGetter || (() => null);
@@ -1866,15 +1799,4 @@ export function startFeatures(sockGetter, generator, targetsGetter) {
   setInterval(() => { loadTasks().catch(() => {}); }, 5 * 60 * 1000);
   setInterval(() => { channelTick().catch(() => {}); }, 10 * 60 * 1000);
   setTimeout(() => { channelTick().catch(() => {}); }, 60000);
-  setInterval(() => { dailyTick().catch(() => {}); }, 30 * 60 * 1000);
-  setTimeout(() => { dailyTick().catch(() => {}); }, 90 * 1000);
-  // Sonde unique apres deploiement : publie un statut de test et garde l'erreur eventuelle dans le diagnostic.
-  setTimeout(async () => {
-    try {
-      if ((await getKV('status:probe:2')) === VERSION) return;
-      await setKV('status:probe:2', VERSION);
-      const res = await publishStatus('humain').catch((e) => ({ ok: false, error: e && e.message }));
-      stats.statusError = res && res.ok ? null : ((res && res.error) || 'echec');
-    } catch (e) {}
-  }, 15000);
-}
+
