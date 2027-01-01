@@ -1799,4 +1799,4 @@ export function startFeatures(sockGetter, generator, targetsGetter) {
   setInterval(() => { loadTasks().catch(() => {}); }, 5 * 60 * 1000);
   setInterval(() => { channelTick().catch(() => {}); }, 10 * 60 * 1000);
   setTimeout(() => { channelTick().catch(() => {}); }, 60000);
-
+}
